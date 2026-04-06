@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LinkedIn — авторизация</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #0077b5 0%, #004182 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .card {
+            background: white;
+            border-radius: 20px;
+            padding: 40px;
+            max-width: 420px;
+            width: 90%;
+            text-align: center;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+        }
+        .icon { font-size: 48px; margin-bottom: 16px; }
+        h2 { color: #1a1a2e; font-size: 18px; margin-bottom: 8px; }
+        p { color: #64748b; font-size: 14px; line-height: 1.5; }
+        .status { margin-top: 16px; font-size: 13px; padding: 10px; border-radius: 10px; }
+        .status.ok { background: #ecfdf5; color: #059669; }
+        .status.error { background: #fef2f2; color: #dc2626; }
+        .status.loading { background: #f0f9ff; color: #0077b5; }
+        .spinner {
+            display: inline-block; width: 20px; height: 20px;
+            border: 3px solid #e2e8f0; border-top-color: #0077b5;
+            border-radius: 50%; animation: spin 0.8s linear infinite;
+            vertical-align: middle; margin-right: 8px;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+<div class="card">
+    <div class="icon">💼</div>
+    <h2>LinkedIn</h2>
+    <p id="msg">Обработка авторизации...</p>
+    <div id="status" class="status loading"><span class="spinner"></span>Подождите...</div>
+</div>
+
+<script>
+(async () => {
+    const msg = document.getElementById('msg');
+    const status = document.getElementById('status');
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('code');
+    const error = params.get('error');
+    const errorDesc = params.get('error_description');
+
+    if (error) {
+        msg.textContent = 'Ошибка авторизации';
+        status.className = 'status error';
+        status.textContent = errorDesc || error;
+        return;
+    }
+
+    if (!code) {
+        msg.textContent = 'Код авторизации не получен';
+        status.className = 'status error';
+        status.textContent = 'Параметр code отсутствует в URL';
+        return;
+    }
+
+    try {
+        const r = await fetch('/api/v1/linkedin/exchange-code', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code }),
+        });
+        const data = await r.json();
+
+        if (!r.ok) {
+            throw new Error(data.detail || 'Ошибка обмена кода');
+        }
+
+        msg.textContent = `Привет, ${data.username}!`;
+        const orgText = data.organizations?.length
+            ? `\nОрганизации: ${data.organizations.map(o => o.name).join(', ')}`
+            : '';
+        status.className = 'status ok';
+        status.textContent = `LinkedIn подключён!${orgText}`;
+
+        // Notify parent window
+        if (window.opener) {
+            window.opener.postMessage({
+                liConnected: true,
+                username: data.username,
+                organizations: data.organizations,
+            }, '*');
+            setTimeout(() => window.close(), 1500);
+        }
+    } catch (e) {
+        msg.textContent = 'Ошибка';
+        status.className = 'status error';
+        status.textContent = e.message;
+    }
+})();
+</script>
+</body>
+</html>

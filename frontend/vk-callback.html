@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>VK — авторизация</title>
+  <style>
+    body { font-family: sans-serif; display: flex; align-items: center; justify-content: center;
+           height: 100vh; margin: 0; background: #f9f6ff; }
+    .box { text-align: center; padding: 40px; background: white; border-radius: 20px;
+           box-shadow: 0 4px 24px rgba(139,92,246,.12); max-width: 400px; }
+    .icon { font-size: 48px; margin-bottom: 16px; }
+    h2 { color: #4c1d95; margin: 0 0 8px; }
+    p { color: #7c3aed; margin: 0 0 20px; font-size: 14px; }
+    .spinner { width: 32px; height: 32px; border: 3px solid #e9d5ff;
+               border-top-color: #7c3aed; border-radius: 50%;
+               animation: spin 0.8s linear infinite; margin: 0 auto 16px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .error { color: #e11d48; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="icon" id="icon">🔷</div>
+    <h2 id="title">Подключение ВКонтакте...</h2>
+    <div class="spinner" id="spinner"></div>
+    <p id="msg">Обмениваем код на токен</p>
+  </div>
+
+  <script>
+    // VK ID OAuth 2.1 returns code, device_id, state as query parameters
+    const params = new URLSearchParams(location.search);
+    const code = params.get('code');
+    const deviceId = params.get('device_id');
+    const state = params.get('state');
+
+    // Also check for legacy hash-based token (fallback)
+    const hashParams = new URLSearchParams(location.hash.substring(1));
+    const legacyToken = hashParams.get('access_token');
+
+    function done(username) {
+      document.getElementById('spinner').style.display = 'none';
+      document.getElementById('icon').textContent = '✅';
+      document.getElementById('title').textContent = 'Подключено!';
+      document.getElementById('msg').textContent = username
+        ? `Привет, ${username}! Возвращаемся в приложение...`
+        : 'Возвращаемся в приложение...';
+      if (window.opener) {
+        window.opener.postMessage({ vkConnected: true, username }, '*');
+        setTimeout(() => window.close(), 1500);
+      } else {
+        setTimeout(() => location.href = '/#accounts', 1500);
+      }
+    }
+
+    function fail(msg) {
+      document.getElementById('spinner').style.display = 'none';
+      document.getElementById('icon').textContent = '❌';
+      document.getElementById('title').textContent = 'Ошибка';
+      document.getElementById('msg').textContent = msg;
+      document.getElementById('msg').classList.add('error');
+    }
+
+    if (code && state) {
+      // VK ID OAuth 2.1 code flow — exchange code for token via backend
+      fetch('/api/v1/vk/exchange-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, device_id: deviceId || '', state })
+      })
+      .then(r => r.json())
+      .then(data => {
+        if (data.ok) done(data.username);
+        else fail(data.detail || 'Неизвестная ошибка');
+      })
+      .catch(e => fail(e.message));
+    } else if (legacyToken) {
+      // Fallback: legacy implicit flow token
+      fetch('/api/v1/vk/set-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: legacyToken })
+      })
+      .then(r => r.json())
+      .then(data => {
+        if (data.ok) done(data.username);
+        else fail(data.detail || 'Неизвестная ошибка');
+      })
+      .catch(e => fail(e.message));
+    } else if (params.get('error')) {
+      fail('VK отказал в доступе: ' + (params.get('error_description') || params.get('error')));
+    } else {
+      fail('Код авторизации не найден в URL. Попробуй ещё раз.');
+    }
+  </script>
+</body>
+</html>

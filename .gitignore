@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments
+venv/
+.venv/
+env/
+.env/
+
+# Environment variables (SENSITIVE — не коммитить!)
+.env
+.env.local
+.env.*.local
+
+# Node
+node_modules/
+npm-debug.log*
+
+# IDE / editors
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Temporary files
+tmp_*.png
+*.tmp
+
+# Runtime data (генерируется при запуске)
+data/
+generated_ppt_assets/
+
+# Logs
+*.log
+uvicorn.log
+
+# Claude internal
+.claude/
+
+# Setup scripts (contain secrets)
+push_to_github.ps1
+
+# Certificates (генерируй локально)
+cert.pem
+key.pem

@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>X (Twitter) — авторизация</title>
+  <style>
+    body { font-family: sans-serif; display: flex; align-items: center; justify-content: center;
+           height: 100vh; margin: 0; background: #f7f9fa; }
+    .box { text-align: center; padding: 40px; background: white; border-radius: 20px;
+           box-shadow: 0 4px 24px rgba(0,0,0,.08); max-width: 400px; }
+    .icon { font-size: 48px; margin-bottom: 16px; }
+    h2 { color: #0f1419; margin: 0 0 8px; }
+    p { color: #536471; margin: 0 0 20px; font-size: 14px; }
+    .spinner { width: 32px; height: 32px; border: 3px solid #e1e8ed;
+               border-top-color: #1d9bf0; border-radius: 50%;
+               animation: spin 0.8s linear infinite; margin: 0 auto 16px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .error { color: #e11d48; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="icon" id="icon">𝕏</div>
+    <h2 id="title">Подключение X...</h2>
+    <div class="spinner" id="spinner"></div>
+    <p id="msg">Обмениваем код авторизации на токен</p>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const code = params.get('code');
+    const state = params.get('state');
+    const errorParam = params.get('error');
+
+    function done(username) {
+      document.getElementById('spinner').style.display = 'none';
+      document.getElementById('icon').textContent = '\u2705';
+      document.getElementById('title').textContent = '\u041f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043e!';
+      document.getElementById('msg').textContent = username
+        ? '\u041f\u0440\u0438\u0432\u0435\u0442, ' + username + '! \u0412\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u043c\u0441\u044f \u0432 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435...'
+        : '\u0412\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u043c\u0441\u044f \u0432 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435...';
+      if (window.opener) {
+        window.opener.postMessage({ xConnected: true, username: username }, '*');
+        setTimeout(function() { window.close(); }, 1500);
+      } else {
+        setTimeout(function() { location.href = '/#accounts'; }, 1500);
+      }
+    }
+
+    function fail(msg) {
+      document.getElementById('spinner').style.display = 'none';
+      document.getElementById('icon').textContent = '\u274c';
+      document.getElementById('title').textContent = '\u041e\u0448\u0438\u0431\u043a\u0430';
+      document.getElementById('msg').textContent = msg;
+      document.getElementById('msg').classList.add('error');
+    }
+
+    if (errorParam) {
+      fail('\u0410\u0432\u0442\u043e\u0440\u0438\u0437\u0430\u0446\u0438\u044f \u043e\u0442\u043a\u043b\u043e\u043d\u0435\u043d\u0430: ' + (params.get('error_description') || errorParam));
+    } else if (!code || !state) {
+      fail('\u041a\u043e\u0434 \u0430\u0432\u0442\u043e\u0440\u0438\u0437\u0430\u0446\u0438\u0438 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d \u0432 URL. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439 \u0435\u0449\u0451 \u0440\u0430\u0437.');
+    } else {
+      fetch('/api/v1/twitter/exchange-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code, state: state })
+      })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (data.ok) done(data.username);
+        else fail(data.detail || '\u041d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u0430\u044f \u043e\u0448\u0438\u0431\u043a\u0430');
+      })
+      .catch(function(e) { fail(e.message); });
+    }
+  </script>
+</body>
+</html>

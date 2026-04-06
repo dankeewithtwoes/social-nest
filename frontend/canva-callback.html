@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Canva — авторизация</title>
+  <style>
+    body { font-family: sans-serif; display: flex; align-items: center; justify-content: center;
+           height: 100vh; margin: 0; background: #f0fdf4; }
+    .box { text-align: center; padding: 40px; background: white; border-radius: 20px;
+           box-shadow: 0 4px 24px rgba(16,185,129,.12); max-width: 400px; }
+    .icon { font-size: 48px; margin-bottom: 16px; }
+    h2 { color: #065f46; margin: 0 0 8px; }
+    p { color: #059669; margin: 0 0 20px; font-size: 14px; }
+    .spinner { width: 32px; height: 32px; border: 3px solid #d1fae5;
+               border-top-color: #10b981; border-radius: 50%;
+               animation: spin 0.8s linear infinite; margin: 0 auto 16px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .error { color: #e11d48; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="icon" id="icon">🎨</div>
+    <h2 id="title">Подключение Canva...</h2>
+    <div class="spinner" id="spinner"></div>
+    <p id="msg">Обмениваем код на токен</p>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const code = params.get('code');
+    const state = params.get('state');
+
+    function done(displayName) {
+      document.getElementById('spinner').style.display = 'none';
+      document.getElementById('icon').textContent = '\u2705';
+      document.getElementById('title').textContent = 'Canva подключён!';
+      document.getElementById('msg').textContent = displayName
+        ? `Привет, ${displayName}! Возвращаемся в приложение...`
+        : 'Возвращаемся в приложение...';
+      if (window.opener) {
+        window.opener.postMessage({ canvaConnected: true, displayName }, '*');
+        setTimeout(() => window.close(), 1500);
+      } else {
+        setTimeout(() => location.href = '/#canva', 1500);
+      }
+    }
+
+    function fail(msg) {
+      document.getElementById('spinner').style.display = 'none';
+      document.getElementById('icon').textContent = '\u274C';
+      document.getElementById('title').textContent = 'Ошибка';
+      document.getElementById('msg').textContent = msg;
+      document.getElementById('msg').classList.add('error');
+    }
+
+    if (code && state) {
+      fetch('/api/v1/canva/exchange-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, state })
+      })
+      .then(r => r.json())
+      .then(data => {
+        if (data.ok) done(data.display_name);
+        else fail(data.detail || 'Неизвестная ошибка');
+      })
+      .catch(e => fail(e.message));
+    } else if (params.get('error')) {
+      fail('Canva отказал в доступе: ' + (params.get('error_description') || params.get('error')));
+    } else {
+      fail('Код авторизации не найден в URL. Попробуй ещё раз.');
+    }
+  </script>
+</body>
+</html>
