@@ -23,6 +23,11 @@ OPENAI_API_KEY   = os.getenv("OPENAI_API_KEY", "")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 AI_MODEL         = os.getenv("AI_MODEL", "gpt-4o-mini")   # or claude-sonnet-4-6
 
+# ── Free AI APIs ─────────────────────────────────────────────
+GEMINI_API_KEY   = os.getenv("GEMINI_API_KEY", "")
+GROQ_API_KEY     = os.getenv("GROQ_API_KEY", "")
+HF_API_TOKEN     = os.getenv("HF_API_TOKEN", "")
+
 # ── Canva ─────────────────────────────────────────────────────
 CANVA_CLIENT_ID     = os.getenv("CANVA_CLIENT_ID", "")
 CANVA_CLIENT_SECRET = os.getenv("CANVA_CLIENT_SECRET", "")

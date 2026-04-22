@@ -1,6 +1,7 @@
 """Hashtag Manager — save sets, auto-suggest, analytics."""
 from __future__ import annotations
 
+import logging
 import random
 import uuid
 from datetime import datetime
@@ -8,11 +9,14 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.config import AI_MOCK, GROQ_API_KEY, GEMINI_API_KEY
 from app.models.enums import Platform
 from app.models.features import (
     CreateHashtagSetRequest, HashtagRecommendation, HashtagSet,
 )
 from app.store.store import store
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/hashtags", tags=["hashtags"])
 
@@ -100,22 +104,53 @@ async def recommend_hashtags(
     platform: Platform = Platform.INSTAGRAM,
     count: int = Query(10, le=30),
 ):
-    """AI-powered hashtag recommendations based on post text (mock)."""
-    # Simple mock: find relevant categories by keywords
+    """AI-powered hashtag recommendations based on post text."""
+    limit = PLATFORM_HASHTAG_LIMITS.get(platform, 10)
+    count = min(count, limit)
+
+    if not AI_MOCK and (GROQ_API_KEY or GEMINI_API_KEY):
+        try:
+            from app.services.ai_service import _call_groq, _call_gemini, _parse_json
+            prompt = f"""Проанализируй текст и подбери {count} релевантных хештегов для {platform.value}.
+
+Текст: {text}
+
+Для каждого хештега оцени релевантность от 0.5 до 1.0.
+Верни JSON: {{"recommendations": [{{"tag": "#хештег", "relevance": 0.9}}]}}"""
+
+            raw = await _call_groq(prompt) or await _call_gemini(prompt)
+            parsed = _parse_json(raw) if raw else None
+
+            if parsed and "recommendations" in parsed:
+                recs = []
+                for item in parsed["recommendations"][:count]:
+                    tag = item.get("tag", "")
+                    if not tag.startswith("#"):
+                        tag = f"#{tag}"
+                    recs.append(
+                        HashtagRecommendation(
+                            tag=tag,
+                            relevance=round(float(item.get("relevance", 0.7)), 2),
+                            avg_reach=random.randint(1000, 50000),
+                            platform=platform,
+                        ).model_dump()
+                    )
+                recs.sort(key=lambda r: r["relevance"], reverse=True)
+                return {"recommendations": recs, "platform_limit": limit}
+        except Exception as e:
+            logger.error(f"AI hashtag recommend error: {e}")
+
+    # Fallback: mock
     text_lower = text.lower()
     relevant_tags: list[str] = []
     for cat, tags in _MOCK_TAGS.items():
         if cat in text_lower or any(t.replace("#", "") in text_lower for t in tags[:3]):
             relevant_tags.extend(tags)
     if not relevant_tags:
-        # Fallback: random mix
         for tags in _MOCK_TAGS.values():
             relevant_tags.extend(random.sample(tags, min(2, len(tags))))
 
-    limit = PLATFORM_HASHTAG_LIMITS.get(platform, 10)
-    count = min(count, limit)
     selected = list(set(relevant_tags))[:count]
-
     recs = [
         HashtagRecommendation(
             tag=tag,

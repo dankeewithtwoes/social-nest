@@ -1,12 +1,23 @@
-"""AI Image Generation — create images from text prompts (mock/stub)."""
+"""AI Image Generation — create images from text prompts.
+
+Uses HuggingFace Inference API (FLUX.1-schnell) when HF_API_TOKEN is set.
+Falls back to placeholder images in mock mode.
+"""
 from __future__ import annotations
 
+import base64
+import logging
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 
+from app.config import AI_MOCK, HF_API_TOKEN, BASE_DIR
 from app.models.features import GenerateImageRequest, GeneratedImage, ImageSize, ImageStyle
 from app.store.store import store
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/ai-images", tags=["ai-images"])
 
@@ -26,13 +37,67 @@ _SIZE_PIXELS = {
     ImageSize.INSTAGRAM: (1080, 1350),
 }
 
+_STYLE_PROMPTS = {
+    ImageStyle.PHOTO: "realistic photography, high quality, professional photo",
+    ImageStyle.ILLUSTRATION: "digital illustration, artistic, vibrant colors",
+    ImageStyle.MINIMALIST: "minimalist design, clean, simple shapes, white space",
+    ImageStyle.ABSTRACT: "abstract art, geometric shapes, colorful, modern",
+    ImageStyle.CARTOON: "cartoon style, fun, colorful, playful illustration",
+}
+
+# Directory for generated images
+_IMAGES_DIR = BASE_DIR / "data" / "ai_images"
+_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+
+
+async def _generate_with_hf(prompt: str, style: ImageStyle, w: int, h: int) -> str | None:
+    """Generate image using HuggingFace Inference API. Returns local file path or None."""
+    if not HF_API_TOKEN:
+        return None
+    try:
+        import httpx
+        style_suffix = _STYLE_PROMPTS.get(style, "")
+        full_prompt = f"{prompt}, {style_suffix}"
+
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            resp = await client.post(
+                "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
+                headers={"Authorization": f"Bearer {HF_API_TOKEN}"},
+                json={
+                    "inputs": full_prompt,
+                    "parameters": {"width": min(w, 1024), "height": min(h, 1024)},
+                },
+            )
+            if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("image/"):
+                filename = f"{uuid.uuid4().hex[:12]}.png"
+                filepath = _IMAGES_DIR / filename
+                filepath.write_bytes(resp.content)
+                return f"/api/v1/ai-images/file/{filename}"
+            else:
+                logger.error(f"HF image API error: {resp.status_code} {resp.text[:200]}")
+                return None
+    except Exception as e:
+        logger.error(f"HF image generation error: {e}")
+        return None
+
 
 @router.post("/generate")
 async def generate_image(req: GenerateImageRequest):
-    """Generate an image from a text prompt (mock — returns placeholder)."""
+    """Generate an image from a text prompt."""
     w, h = _SIZE_PIXELS.get(req.size, (1080, 1080))
-    url_template = _MOCK_IMAGES.get(req.style, _MOCK_IMAGES[ImageStyle.PHOTO])
-    url = url_template.format(w=w, h=h)
+
+    url = None
+    note = None
+
+    if not AI_MOCK and HF_API_TOKEN:
+        url = await _generate_with_hf(req.prompt, req.style, w, h)
+        if url:
+            note = "Generated with FLUX.1-schnell via HuggingFace"
+
+    if not url:
+        url_template = _MOCK_IMAGES.get(req.style, _MOCK_IMAGES[ImageStyle.PHOTO])
+        url = url_template.format(w=w, h=h)
+        note = "Mock placeholder — set HF_API_TOKEN for real image generation"
 
     img = GeneratedImage(
         id=uuid.uuid4().hex[:12],
@@ -43,10 +108,16 @@ async def generate_image(req: GenerateImageRequest):
     )
     store.generated_images[img.id] = img
     store.save()
-    return {
-        "image": img.model_dump(),
-        "note": "Mock: in production, this will use DALL-E 3 or Kandinsky API",
-    }
+    return {"image": img.model_dump(), "note": note}
+
+
+@router.get("/file/{filename}")
+async def serve_generated_image(filename: str):
+    """Serve a locally generated image file."""
+    filepath = _IMAGES_DIR / filename
+    if not filepath.exists() or not filepath.is_file():
+        raise HTTPException(404, "Image file not found")
+    return FileResponse(str(filepath), media_type="image/png")
 
 
 @router.get("/history")

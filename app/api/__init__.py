@@ -4,6 +4,7 @@ from . import accounts, ai, analytics, canva, facebook, linkedin, max, notificat
 from . import (
     ab_testing,
     ai_images,
+    ai_studio,
     autopilot,
     best_time,
     biolink,
@@ -50,4 +51,5 @@ api_router.include_router(biolink.router)
 api_router.include_router(bulk.router)
 api_router.include_router(watermark.router)
 api_router.include_router(ai_images.router)
+api_router.include_router(ai_studio.router)
 api_router.include_router(autopilot.router)

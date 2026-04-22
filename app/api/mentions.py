@@ -1,6 +1,10 @@
-"""Mention Monitoring — track brand mentions across platforms (mock)."""
+"""Mention Monitoring — track brand mentions across platforms.
+
+Uses HuggingFace rubert-base-cased-sentiment for sentiment analysis when available.
+"""
 from __future__ import annotations
 
+import logging
 import random
 import uuid
 from datetime import datetime, timedelta
@@ -8,11 +12,14 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.config import AI_MOCK, HF_API_TOKEN
 from app.models.enums import Platform
 from app.models.features import (
     CreateKeywordRequest, Mention, MentionSentiment, MonitorKeyword,
 )
 from app.store.store import store
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/mentions", tags=["mentions"])
 
@@ -24,9 +31,37 @@ _MOCK_AUTHORS = [
 ]
 
 
-def _generate_mock_mentions(keyword: str, count: int = 5) -> list[Mention]:
-    """Generate mock mentions for a keyword."""
-    sentiments = [MentionSentiment.POSITIVE, MentionSentiment.NEUTRAL, MentionSentiment.NEGATIVE]
+_SENTIMENT_MAP = {
+    "POSITIVE": MentionSentiment.POSITIVE,
+    "NEGATIVE": MentionSentiment.NEGATIVE,
+    "NEUTRAL": MentionSentiment.NEUTRAL,
+}
+
+
+async def _analyze_sentiment(text: str) -> MentionSentiment:
+    """Analyze sentiment using HuggingFace rubert-base-cased-sentiment."""
+    if AI_MOCK or not HF_API_TOKEN:
+        return random.choice(list(MentionSentiment))
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                "https://api-inference.huggingface.co/models/blanchefort/rubert-base-cased-sentiment",
+                headers={"Authorization": f"Bearer {HF_API_TOKEN}"},
+                json={"inputs": text},
+            )
+            if resp.status_code == 200:
+                results = resp.json()
+                if results and isinstance(results, list) and isinstance(results[0], list):
+                    top = max(results[0], key=lambda x: x["score"])
+                    return _SENTIMENT_MAP.get(top["label"], MentionSentiment.NEUTRAL)
+    except Exception as e:
+        logger.error(f"Sentiment analysis error: {e}")
+    return random.choice(list(MentionSentiment))
+
+
+async def _generate_mock_mentions(keyword: str, count: int = 5) -> list[Mention]:
+    """Generate mock mentions for a keyword with AI sentiment analysis."""
     platforms = [Platform.TWITTER, Platform.VK, Platform.TELEGRAM]
     texts = [
         f"Really impressed with {keyword} — great tool for SMM!",
@@ -41,6 +76,7 @@ def _generate_mock_mentions(keyword: str, count: int = 5) -> list[Mention]:
     mentions = []
     for i in range(min(count, len(texts))):
         author_handle, author_name = random.choice(_MOCK_AUTHORS)
+        sentiment = await _analyze_sentiment(texts[i])
         mentions.append(Mention(
             id=uuid.uuid4().hex[:12],
             platform=random.choice(platforms),
@@ -48,7 +84,7 @@ def _generate_mock_mentions(keyword: str, count: int = 5) -> list[Mention]:
             author_avatar=None,
             text=texts[i],
             url=f"https://example.com/post/{uuid.uuid4().hex[:8]}",
-            sentiment=random.choice(sentiments),
+            sentiment=sentiment,
             keyword=keyword,
             created_at=datetime.now() - timedelta(hours=random.randint(1, 72)),
         ))
@@ -118,7 +154,7 @@ async def check_mentions():
     for kw in store.monitor_keywords.values():
         if not kw.active:
             continue
-        mock_mentions = _generate_mock_mentions(kw.keyword, count=random.randint(2, 5))
+        mock_mentions = await _generate_mock_mentions(kw.keyword, count=random.randint(2, 5))
         for m in mock_mentions:
             store.mentions[m.id] = m
             new_count += 1

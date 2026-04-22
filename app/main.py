@@ -66,6 +66,12 @@ async def root():
     return FileResponse("frontend/index.html")
 
 
+@app.get("/workspace", response_class=FileResponse)
+@app.get("/app", response_class=FileResponse)
+async def workspace():
+    return FileResponse("frontend/app.html")
+
+
 @app.get("/vk-token-callback", response_class=FileResponse)
 async def vk_token_callback():
     return FileResponse("frontend/vk-callback.html")

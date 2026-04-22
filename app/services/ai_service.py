@@ -1,16 +1,23 @@
-"""AI service — mock implementation for MVP.
+"""AI service — real integrations with free APIs.
 
-Replace the mock functions with real API calls to OpenAI/Claude when ready.
-Set AI_MOCK=false and provide OPENAI_API_KEY or ANTHROPIC_API_KEY env vars.
+- Google Gemini (gemini-2.0-flash) — text generation, adaptation, improvement, ideas
+- HuggingFace Qwen (Qwen2.5-72B-Instruct) — text generation (alternative)
+- Groq (llama-3.3-70b-versatile) — hashtag generation (fast)
+- Falls back to mock if API keys are not set or on errors.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import random
+import re
 from typing import Optional
 
-from app.config import AI_MOCK, ANTHROPIC_API_KEY, OPENAI_API_KEY
+import httpx
+
+from app.config import AI_MOCK, GEMINI_API_KEY, GROQ_API_KEY, HF_API_TOKEN
 from app.constants.ai_prompts import (
     build_adapt_prompt,
     build_generate_prompt,
@@ -29,6 +36,170 @@ from app.models.ai import (
     ContentIdea,
 )
 from app.models.enums import Platform
+
+logger = logging.getLogger(__name__)
+
+# ── HTTP client ────────────────────────────────────────────────
+
+_client: Optional[httpx.AsyncClient] = None
+
+
+def _get_client() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=60.0)
+    return _client
+
+
+# ── Gemini API ─────────────────────────────────────────────────
+
+async def _call_gemini(prompt: str) -> Optional[str]:
+    """Call Google Gemini API. Returns raw text or None on failure."""
+    if not GEMINI_API_KEY:
+        logger.warning("GEMINI_API_KEY not set, falling back to mock")
+        return None
+    try:
+        client = _get_client()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.9,
+                "maxOutputTokens": 4096,
+                "responseMimeType": "application/json",
+            },
+        }
+        # Retry up to 2 times on rate limit (429)
+        for attempt in range(3):
+            resp = await client.post(url, json=payload)
+            if resp.status_code == 429 and attempt < 2:
+                wait = 2 ** (attempt + 1)
+                logger.warning(f"Gemini 429, retrying in {wait}s (attempt {attempt + 1})")
+                await asyncio.sleep(wait)
+                continue
+            break
+        resp.raise_for_status()
+        data = resp.json()
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        return text
+    except Exception as e:
+        logger.error(f"Gemini API error: {e}")
+        return None
+
+
+# ── Groq API ───────────────────────────────────────────────────
+
+async def _call_groq(prompt: str) -> Optional[str]:
+    """Call Groq API (llama-3.3-70b). Returns raw text or None on failure."""
+    if not GROQ_API_KEY:
+        logger.warning("GROQ_API_KEY not set, falling back to mock")
+        return None
+    try:
+        client = _get_client()
+        resp = await client.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            json={
+                "model": "llama-3.3-70b-versatile",
+                "messages": [
+                    {"role": "system", "content": "Ты — SMM эксперт. Всегда отвечай строго в формате JSON."},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": 0.7,
+                "max_tokens": 2048,
+                "response_format": {"type": "json_object"},
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data["choices"][0]["message"]["content"]
+    except Exception as e:
+        logger.error(f"Groq API error: {e}")
+        return None
+
+
+# ── HuggingFace Qwen API ──────────────────────────────────────
+
+async def _call_qwen(prompt: str) -> Optional[str]:
+    """Call Qwen2.5-72B-Instruct via HuggingFace Inference API. Returns raw text or None."""
+    if not HF_API_TOKEN:
+        logger.warning("HF_API_TOKEN not set, skipping Qwen")
+        return None
+    try:
+        client = _get_client()
+        resp = await client.post(
+            "https://router.huggingface.co/hf-inference/models/Qwen/Qwen2.5-72B-Instruct",
+            headers={"Authorization": f"Bearer {HF_API_TOKEN}"},
+            json={
+                "inputs": f"<|im_start|>system\nТы — профессиональный SMM-эксперт и копирайтер. Всегда отвечай строго в формате JSON на русском языке.<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n",
+                "parameters": {
+                    "max_new_tokens": 4096,
+                    "temperature": 0.8,
+                    "return_full_text": False,
+                },
+            },
+        )
+        if resp.status_code == 503:
+            logger.warning("Qwen model loading, retrying in 10s")
+            await asyncio.sleep(10)
+            resp = await client.post(
+                "https://router.huggingface.co/hf-inference/models/Qwen/Qwen2.5-72B-Instruct",
+                headers={"Authorization": f"Bearer {HF_API_TOKEN}"},
+                json={
+                    "inputs": f"<|im_start|>system\nТы — профессиональный SMM-эксперт и копирайтер. Всегда отвечай строго в формате JSON на русском языке.<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n",
+                    "parameters": {
+                        "max_new_tokens": 4096,
+                        "temperature": 0.8,
+                        "return_full_text": False,
+                    },
+                },
+            )
+        resp.raise_for_status()
+        data = resp.json()
+        if isinstance(data, list) and data:
+            return data[0].get("generated_text", "")
+        return None
+    except Exception as e:
+        logger.error(f"Qwen API error: {e}")
+        return None
+
+
+# ── JSON parsing helper ────────────────────────────────────────
+
+def _parse_json(text: str) -> Optional[dict]:
+    """Extract JSON from LLM response (handles markdown code blocks)."""
+    if not text:
+        return None
+    # Strip markdown code fences if present
+    cleaned = re.sub(r"^```(?:json)?\s*\n?", "", text.strip())
+    cleaned = re.sub(r"\n?```\s*$", "", cleaned)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        # Try to find JSON object in text
+        match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+        if match:
+            try:
+                return json.loads(match.group())
+            except json.JSONDecodeError:
+                pass
+    logger.warning(f"Failed to parse JSON from LLM response: {text[:200]}")
+    return None
+
+
+# ── Combined caller (Gemini -> Groq fallback) ──────────────────
+
+async def _call_llm(prompt: str) -> Optional[str]:
+    """Try Gemini first, fall back to Qwen, then Groq for text generation."""
+    result = await _call_gemini(prompt)
+    if result:
+        return result
+    logger.info("Gemini unavailable, trying Qwen as fallback")
+    result = await _call_qwen(prompt)
+    if result:
+        return result
+    logger.info("Qwen unavailable, trying Groq as fallback")
+    return await _call_groq(prompt)
 
 
 # ── Mock generators ─────────────────────────────────────────────
@@ -77,7 +248,7 @@ def _mock_content_ideas(niche: str, count: int = 7) -> list[ContentIdea]:
 async def generate_post(request: AIGenerationRequest) -> AIGenerationResponse:
     """Generate post variants from a topic."""
     if AI_MOCK:
-        await asyncio.sleep(1.5)  # simulate API latency
+        await asyncio.sleep(1.5)
         topic = request.topic or request.input or "интересная тема"
         variants = _mock_post_variants(topic)
         hashtags = _mock_hashtags(10) if request.add_hashtags else []
@@ -86,19 +257,34 @@ async def generate_post(request: AIGenerationRequest) -> AIGenerationResponse:
             variants=variants, hashtags=hashtags, suggested_cta=cta
         )
 
-    # Real API call path (placeholder)
-    return await _call_real_api(
-        build_generate_prompt(
-            topic=request.topic or "",
-            platforms=request.platforms,
-            tone=request.tone,
-            goal=request.goal,
-            length=request.length,
-            add_emojis=request.add_emojis,
-            add_hashtags=request.add_hashtags,
-            add_cta=request.add_cta,
-        )
+    topic = request.topic or request.input or "интересная тема"
+    prompt = build_generate_prompt(
+        topic=topic,
+        platforms=request.platforms,
+        tone=request.tone,
+        goal=request.goal,
+        length=request.length,
+        add_emojis=request.add_emojis,
+        add_hashtags=request.add_hashtags,
+        add_cta=request.add_cta,
     )
+
+    raw = await _call_llm(prompt)
+    parsed = _parse_json(raw)
+
+    if parsed and parsed.get("variants"):
+        return AIGenerationResponse(
+            variants=parsed.get("variants", []),
+            hashtags=parsed.get("hashtags", []),
+            suggested_cta=parsed.get("suggested_cta"),
+        )
+
+    # Fallback to mock
+    logger.warning("LLM failed, using mock for generate_post")
+    variants = _mock_post_variants(topic)
+    hashtags = _mock_hashtags(10) if request.add_hashtags else []
+    cta = "Переходите по ссылке в шапке профиля! 👆" if request.add_cta else None
+    return AIGenerationResponse(variants=variants, hashtags=hashtags, suggested_cta=cta)
 
 
 async def adapt_post(request: AIAdaptRequest) -> AIGenerationResponse:
@@ -108,9 +294,20 @@ async def adapt_post(request: AIAdaptRequest) -> AIGenerationResponse:
         adapted = f"[Адаптировано для {request.to_platform.value}]\n\n{request.content[:200]}"
         return AIGenerationResponse(variants=[adapted])
 
-    return await _call_real_api(
-        build_adapt_prompt(request.content, request.from_platform, request.to_platform)
-    )
+    prompt = build_adapt_prompt(request.content, request.from_platform, request.to_platform)
+    raw = await _call_llm(prompt)
+    parsed = _parse_json(raw)
+
+    if parsed and parsed.get("variants"):
+        return AIGenerationResponse(
+            variants=parsed.get("variants", []),
+            hashtags=parsed.get("hashtags", []),
+            suggested_cta=parsed.get("suggested_cta"),
+        )
+
+    logger.warning("LLM failed, using mock for adapt_post")
+    adapted = f"[Адаптировано для {request.to_platform.value}]\n\n{request.content[:200]}"
+    return AIGenerationResponse(variants=[adapted])
 
 
 async def improve_post(request: AIImproveRequest) -> AIGenerationResponse:
@@ -120,9 +317,20 @@ async def improve_post(request: AIImproveRequest) -> AIGenerationResponse:
         improved = f"✨ {request.content}\n\n[Улучшено: {', '.join(request.improvements)}]"
         return AIGenerationResponse(variants=[improved])
 
-    return await _call_real_api(
-        build_improve_prompt(request.content, request.improvements)
-    )
+    prompt = build_improve_prompt(request.content, request.improvements)
+    raw = await _call_llm(prompt)
+    parsed = _parse_json(raw)
+
+    if parsed and parsed.get("variants"):
+        return AIGenerationResponse(
+            variants=parsed.get("variants", []),
+            hashtags=parsed.get("hashtags", []),
+            suggested_cta=parsed.get("suggested_cta"),
+        )
+
+    logger.warning("LLM failed, using mock for improve_post")
+    improved = f"✨ {request.content}\n\n[Улучшено: {', '.join(request.improvements)}]"
+    return AIGenerationResponse(variants=[improved])
 
 
 async def generate_ideas(request: AIIdeasRequest) -> AIIdeasResponse:
@@ -134,13 +342,32 @@ async def generate_ideas(request: AIIdeasRequest) -> AIIdeasResponse:
         return AIIdeasResponse(ideas=ideas)
 
     prompt = build_ideas_prompt(request.niche, request.period)
-    # For ideas, we'd parse the response differently
-    response = await _call_real_api(prompt)
-    return AIIdeasResponse(ideas=[])
+    raw = await _call_llm(prompt)
+    parsed = _parse_json(raw)
+
+    if parsed and "ideas" in parsed:
+        ideas = []
+        for item in parsed["ideas"]:
+            try:
+                ideas.append(ContentIdea(
+                    day=item.get("day", 1),
+                    topic=item.get("topic", ""),
+                    content_type=item.get("content_type", "informational"),
+                    description=item.get("description", ""),
+                    recommended_platform=item.get("recommended_platform", "instagram"),
+                ))
+            except Exception:
+                continue
+        if ideas:
+            return AIIdeasResponse(ideas=ideas)
+
+    logger.warning("LLM failed, using mock for generate_ideas")
+    count = 7 if request.period == "week" else 30
+    return AIIdeasResponse(ideas=_mock_content_ideas(request.niche, count))
 
 
 async def generate_hashtags(request: AIHashtagsRequest) -> list[str]:
-    """Generate relevant hashtags for content."""
+    """Generate relevant hashtags for content. Uses Groq for speed."""
     if AI_MOCK:
         await asyncio.sleep(0.5)
         counts = {
@@ -153,20 +380,27 @@ async def generate_hashtags(request: AIHashtagsRequest) -> list[str]:
         return _mock_hashtags(counts.get(request.platform, 10))
 
     prompt = build_hashtags_prompt(request.content, request.platform)
-    response = await _call_real_api(prompt)
-    return response.hashtags
 
+    # Try Groq first (faster for simple tasks)
+    raw = await _call_groq(prompt)
+    parsed = _parse_json(raw)
 
-async def _call_real_api(prompt: str) -> AIGenerationResponse:
-    """Call real AI API. Requires OPENAI_API_KEY or ANTHROPIC_API_KEY."""
-    api_key = OPENAI_API_KEY or ANTHROPIC_API_KEY
-    if not api_key:
-        return AIGenerationResponse(
-            variants=["Error: API key not configured. Set AI_MOCK=true or provide API key."]
-        )
+    if parsed and "hashtags" in parsed:
+        return parsed["hashtags"]
 
-    # TODO: Implement real API calls
-    # For now, fall back to mock
-    return AIGenerationResponse(
-        variants=["API integration not yet implemented. Using mock mode."]
-    )
+    # Fallback to Gemini
+    raw = await _call_gemini(prompt)
+    parsed = _parse_json(raw)
+
+    if parsed and "hashtags" in parsed:
+        return parsed["hashtags"]
+
+    logger.warning("Both Groq and Gemini failed, using mock for hashtags")
+    counts = {
+        Platform.INSTAGRAM: 25,
+        Platform.TWITTER: 3,
+        Platform.LINKEDIN: 5,
+        Platform.TELEGRAM: 7,
+        Platform.FACEBOOK: 7,
+    }
+    return _mock_hashtags(counts.get(request.platform, 10))
