@@ -13,11 +13,11 @@ import json
 import logging
 import random
 import re
-from typing import Optional
+from typing import Any
 
 import httpx
 
-from app.config import AI_MOCK, GEMINI_API_KEY, GROQ_API_KEY, HF_API_TOKEN
+from app.config import AI_MOCK, GEMINI_API_KEY, GROQ_API_KEY
 from app.constants.ai_prompts import (
     build_adapt_prompt,
     build_generate_prompt,
@@ -36,31 +36,27 @@ from app.models.ai import (
     ContentIdea,
 )
 from app.models.enums import Platform
+from app.services.http_client import get_http_client
+from app.store.store import get_store
 
 logger = logging.getLogger(__name__)
 
 # ── HTTP client ────────────────────────────────────────────────
 
-_client: Optional[httpx.AsyncClient] = None
-
-
 def _get_client() -> httpx.AsyncClient:
-    global _client
-    if _client is None or _client.is_closed:
-        _client = httpx.AsyncClient(timeout=60.0)
-    return _client
+    return get_http_client()
 
 
 # ── Gemini API ─────────────────────────────────────────────────
 
-async def _call_gemini(prompt: str) -> Optional[str]:
+async def _call_gemini(prompt: str) -> str | None:
     """Call Google Gemini API. Returns raw text or None on failure."""
     if not GEMINI_API_KEY:
         logger.warning("GEMINI_API_KEY not set, falling back to mock")
         return None
     try:
         client = _get_client()
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY.get_secret_value()}"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
@@ -89,7 +85,7 @@ async def _call_gemini(prompt: str) -> Optional[str]:
 
 # ── Groq API ───────────────────────────────────────────────────
 
-async def _call_groq(prompt: str) -> Optional[str]:
+async def _call_groq(prompt: str) -> str | None:
     """Call Groq API (llama-3.3-70b). Returns raw text or None on failure."""
     if not GROQ_API_KEY:
         logger.warning("GROQ_API_KEY not set, falling back to mock")
@@ -98,7 +94,7 @@ async def _call_groq(prompt: str) -> Optional[str]:
         client = _get_client()
         resp = await client.post(
             "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            headers={"Authorization": f"Bearer {GROQ_API_KEY.get_secret_value()}"},
             json={
                 "model": "llama-3.3-70b-versatile",
                 "messages": [
@@ -120,16 +116,17 @@ async def _call_groq(prompt: str) -> Optional[str]:
 
 # ── HuggingFace Qwen API ──────────────────────────────────────
 
-async def _call_qwen(prompt: str) -> Optional[str]:
+async def _call_qwen(prompt: str) -> str | None:
     """Call Qwen2.5-72B-Instruct via HuggingFace Inference API. Returns raw text or None."""
-    if not HF_API_TOKEN:
+    hf_token = get_store().get_ai_token("hf_api_token")
+    if not hf_token:
         logger.warning("HF_API_TOKEN not set, skipping Qwen")
         return None
     try:
         client = _get_client()
         resp = await client.post(
             "https://router.huggingface.co/hf-inference/models/Qwen/Qwen2.5-72B-Instruct",
-            headers={"Authorization": f"Bearer {HF_API_TOKEN}"},
+            headers={"Authorization": f"Bearer {hf_token}"},
             json={
                 "inputs": f"<|im_start|>system\nТы — профессиональный SMM-эксперт и копирайтер. Всегда отвечай строго в формате JSON на русском языке.<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n",
                 "parameters": {
@@ -144,7 +141,7 @@ async def _call_qwen(prompt: str) -> Optional[str]:
             await asyncio.sleep(10)
             resp = await client.post(
                 "https://router.huggingface.co/hf-inference/models/Qwen/Qwen2.5-72B-Instruct",
-                headers={"Authorization": f"Bearer {HF_API_TOKEN}"},
+                headers={"Authorization": f"Bearer {hf_token}"},
                 json={
                     "inputs": f"<|im_start|>system\nТы — профессиональный SMM-эксперт и копирайтер. Всегда отвечай строго в формате JSON на русском языке.<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n",
                     "parameters": {
@@ -166,7 +163,7 @@ async def _call_qwen(prompt: str) -> Optional[str]:
 
 # ── JSON parsing helper ────────────────────────────────────────
 
-def _parse_json(text: str) -> Optional[dict]:
+def _parse_json(text: str | None) -> dict[str, Any] | None:
     """Extract JSON from LLM response (handles markdown code blocks)."""
     if not text:
         return None
@@ -189,7 +186,7 @@ def _parse_json(text: str) -> Optional[dict]:
 
 # ── Combined caller (Gemini -> Groq fallback) ──────────────────
 
-async def _call_llm(prompt: str) -> Optional[str]:
+async def _call_llm(prompt: str) -> str | None:
     """Try Gemini first, fall back to Qwen, then Groq for text generation."""
     result = await _call_gemini(prompt)
     if result:
@@ -267,6 +264,8 @@ async def generate_post(request: AIGenerationRequest) -> AIGenerationResponse:
         add_emojis=request.add_emojis,
         add_hashtags=request.add_hashtags,
         add_cta=request.add_cta,
+        setting_instructions=request.setting_instructions,
+        custom_ai_wishes=request.custom_ai_wishes,
     )
 
     raw = await _call_llm(prompt)
@@ -356,7 +355,7 @@ async def generate_ideas(request: AIIdeasRequest) -> AIIdeasResponse:
                     description=item.get("description", ""),
                     recommended_platform=item.get("recommended_platform", "instagram"),
                 ))
-            except Exception:
+            except Exception:  # noqa: S112
                 continue
         if ideas:
             return AIIdeasResponse(ideas=ideas)

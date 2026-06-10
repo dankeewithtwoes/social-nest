@@ -5,28 +5,48 @@ Replace with a real database (PostgreSQL, SQLite) for production.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import uuid
 from datetime import datetime
-from pathlib import Path
-from typing import Any, Optional
-
-logger = logging.getLogger(__name__)
+from typing import Any
 
 from app.config import DATA_DIR
 from app.constants.system_templates import SYSTEM_TEMPLATES
 from app.models.account import AccountSettings, SocialAccount
+from app.models.auth import Session, User
 from app.models.canva import CanvaDesign, CanvaToken, CanvaUserProfile
 from app.models.enums import Platform, PostStatus
 from app.models.features import (
-    ABTest, AutoPostCampaign, BioPage, HashtagSet, Mention, MonitorKeyword,
-    InboxMessage, RSSFeed, ReportConfig, TeamMember,
-    WatermarkPreset, Webhook, GeneratedImage, PostComment,
+    ABTest,
     ActivityLog,
+    AutoPostCampaign,
+    BioPage,
+    GeneratedImage,
+    HashtagSet,
+    InboxMessage,
+    Mention,
+    MonitorKeyword,
+    PostComment,
+    Project,
+    Proposal,
+    ReportConfig,
+    RSSFeed,
+    Team,
+    TeamInvite,
+    TeamMember,
+    TeamMembership,
+    TeamRole,
+    UsageEvent,
+    WatermarkPreset,
+    Webhook,
 )
-from app.models.post import Post, PostAnalytics
+from app.models.post import MediaItem, Post
 from app.models.template import Template
+
+logger = logging.getLogger(__name__)
 
 _STORE_FILE = DATA_DIR / "store.json"
 
@@ -52,6 +72,7 @@ class AppStore:
     """Singleton-like in-memory data store with JSON file persistence."""
 
     def __init__(self) -> None:
+        self._lock = asyncio.Lock()
         self.posts: dict[str, Post] = {}
         self.templates: dict[str, Template] = {}
         self.accounts: dict[Platform, SocialAccount] = {}
@@ -60,27 +81,35 @@ class AppStore:
         self.vk_token: str = ""
         self.vk_user_id: int = 0
         self.tg_bot_token: str = ""
-        self.tg_channels: list[dict] = []  # [{id, title, username, members}]
+        self.tg_channels: list[dict[str, Any]] = []  # [{id, title, username, members}]
         self.fb_user_token: str = ""
-        self.fb_pages: list[dict] = []  # [{id, name, access_token, fan_count}]
+        self.fb_pages: list[dict[str, Any]] = []  # [{id, name, access_token, fan_count}]
         self.twitter_access_token: str = ""
         self.twitter_refresh_token: str = ""
         self.li_access_token: str = ""
         self.li_person_id: str = ""
-        self.li_organizations: list[dict] = []  # [{id, name, logo}]
+        self.li_organizations: list[dict[str, Any]] = []  # [{id, name, logo}]
         self.max_bot_token: str = ""
-        self.max_channels: list[dict] = []  # [{id, title, type}]
+        self.max_channels: list[dict[str, Any]] = []  # [{id, title, type}]
         self.yt_access_token: str = ""
         self.yt_refresh_token: str = ""
         self.yt_channel_id: str = ""
-        self.canva_token: Optional[CanvaToken] = None
-        self.canva_user: Optional[CanvaUserProfile] = None
+        self.canva_token: CanvaToken | None = None
+        self.canva_user: CanvaUserProfile | None = None
         self.canva_state: str = ""  # CSRF state for OAuth
+        self.users: dict[str, User] = {}
+        self.sessions: dict[str, Session] = {}
+        self.teams: dict[str, Team] = {}
+        self.team_memberships: dict[str, TeamMembership] = {}
+        self.team_invites: dict[str, TeamInvite] = {}
+        self.projects: dict[str, Project] = {}
+        self.proposals: dict[str, Proposal] = {}
 
         # ── New features (v1.1 — v2.0+) ──
         self.team_members: dict[str, TeamMember] = {}
         self.post_comments: dict[str, PostComment] = {}  # comment_id -> comment
         self.activity_log: list[ActivityLog] = []
+        self.usage_events: list[UsageEvent] = []
         self.hashtag_sets: dict[str, HashtagSet] = {}
         self.generated_images: dict[str, GeneratedImage] = {}
         self.rss_feeds: dict[str, RSSFeed] = {}
@@ -93,10 +122,30 @@ class AppStore:
         self.ab_tests: dict[str, ABTest] = {}
         self.report_configs: dict[str, ReportConfig] = {}
         self.auto_post_campaigns: dict[str, AutoPostCampaign] = {}
+        self.ai_tokens: dict[str, str | None] = {}
 
         self._init_accounts()
         self._init_system_templates()
         self._load()
+        # Seed AI tokens from environment on first run
+        if not self.ai_tokens:
+            from app.config import settings
+            self.ai_tokens = {
+                "hf_api_token": settings.hf_api_token.get_secret_value() if settings.hf_api_token else None,
+                "openrouter_api_key": settings.openrouter_api_key.get_secret_value() if settings.openrouter_api_key else None,
+            }
+
+    def get_ai_token(self, key: str) -> str | None:
+        """Return a runtime AI token if set, otherwise fall back to env config."""
+        if key in self.ai_tokens and self.ai_tokens[key] is not None:
+            return self.ai_tokens[key]
+        from app.config import settings
+        mapping = {
+            "hf_api_token": settings.hf_api_token,
+            "openrouter_api_key": settings.openrouter_api_key,
+        }
+        secret = mapping.get(key)
+        return secret.get_secret_value() if secret else None
 
     # ── Persistence ──────────────────────────────────────────────
 
@@ -158,7 +207,22 @@ class AppStore:
                 except Exception as e:
                     logger.warning("Skipping corrupt canva_user: %s", e)
             # ── Load new features data ──
-            _feature_loaders: list[tuple[str, type, dict]] = [
+            _workspace_loaders: list[tuple[str, Any, dict[str, Any]]] = [
+                ("users", User, self.users),
+                ("sessions", Session, self.sessions),
+                ("teams", Team, self.teams),
+                ("team_memberships", TeamMembership, self.team_memberships),
+                ("team_invites", TeamInvite, self.team_invites),
+                ("projects", Project, self.projects),
+                ("proposals", Proposal, self.proposals),
+            ]
+            for key, model_cls, target_dict in _workspace_loaders:
+                for item_id, data in raw.get(key, {}).items():
+                    try:
+                        target_dict[item_id] = model_cls.model_validate(data)
+                    except Exception as e:
+                        logger.warning("Skipping corrupt %s %s: %s", key, item_id, e)
+            _feature_loaders: list[tuple[str, Any, dict[str, Any]]] = [
                 ("team_members", TeamMember, self.team_members),
                 ("hashtag_sets", HashtagSet, self.hashtag_sets),
                 ("generated_images", GeneratedImage, self.generated_images),
@@ -181,14 +245,25 @@ class AppStore:
                     except Exception as e:
                         logger.warning("Skipping corrupt %s %s: %s", key, item_id, e)
             for data in raw.get("activity_log", []):
-                try:
+                with contextlib.suppress(Exception):
                     self.activity_log.append(ActivityLog.model_validate(data))
-                except Exception:
-                    pass
+            for data in raw.get("usage_events", []):
+                with contextlib.suppress(Exception):
+                    self.usage_events.append(UsageEvent.model_validate(data))
+            self.ai_tokens = raw.get("ai_tokens", {})
         except Exception as e:
             logger.error("Failed to load store from %s: %s", _STORE_FILE, e)
 
+    async def save_async(self) -> None:
+        """Async-safe save: acquires lock and writes to disk."""
+        async with self._lock:
+            self._save_sync()
+
     def save(self) -> None:
+        """Synchronous save for non-async contexts."""
+        self._save_sync()
+
+    def _save_sync(self) -> None:
         user_templates = {
             tid: _to_json(t)
             for tid, t in self.templates.items()
@@ -218,10 +293,18 @@ class AppStore:
             "yt_channel_id":      self.yt_channel_id,
             "canva_token":  _to_json(self.canva_token) if self.canva_token else None,
             "canva_user":   _to_json(self.canva_user) if self.canva_user else None,
+            "users":          {k: _to_json(v) for k, v in self.users.items()},
+            "sessions":       {k: _to_json(v) for k, v in self.sessions.items()},
+            "teams":          {k: _to_json(v) for k, v in self.teams.items()},
+            "team_memberships": {k: _to_json(v) for k, v in self.team_memberships.items()},
+            "team_invites":   {k: _to_json(v) for k, v in self.team_invites.items()},
+            "projects":       {k: _to_json(v) for k, v in self.projects.items()},
+            "proposals":      {k: _to_json(v) for k, v in self.proposals.items()},
             # ── New features ──
             "team_members":      {k: _to_json(v) for k, v in self.team_members.items()},
             "post_comments":     {k: _to_json(v) for k, v in self.post_comments.items()},
             "activity_log":      [_to_json(a) for a in self.activity_log[-200:]],
+            "usage_events":      [_to_json(e) for e in self.usage_events[-1000:]],
             "hashtag_sets":      {k: _to_json(v) for k, v in self.hashtag_sets.items()},
             "generated_images":  {k: _to_json(v) for k, v in self.generated_images.items()},
             "rss_feeds":         {k: _to_json(v) for k, v in self.rss_feeds.items()},
@@ -234,6 +317,7 @@ class AppStore:
             "ab_tests":          {k: _to_json(v) for k, v in self.ab_tests.items()},
             "report_configs":    {k: _to_json(v) for k, v in self.report_configs.items()},
             "auto_post_campaigns": {k: _to_json(v) for k, v in self.auto_post_campaigns.items()},
+            "ai_tokens": self.ai_tokens,
         }
         tmp = _STORE_FILE.with_suffix(".tmp")
         tmp.write_text(
@@ -259,39 +343,53 @@ class AppStore:
         content: str,
         platforms: list[Platform],
         *,
-        schedule_at=None,
-        template_id=None,
+        media: list[MediaItem] | None = None,
+        schedule_at: datetime | None = None,
+        template_id: str | None = None,
         ai_generated: bool = False,
-        canva_design_id=None,
-        vk_post_type=None,
-        vk_community_id=None,
-        vk_photo_url=None,
-        vk_video_link=None,
-        tg_post_type=None,
-        tg_chat_id=None,
-        tg_photo_url=None,
-        fb_post_type=None,
-        fb_page_id=None,
-        fb_photo_url=None,
-        li_post_type=None,
-        li_image_url=None,
-        li_article_url=None,
-        li_article_title=None,
-        li_organization_id=None,
-        max_post_type=None,
-        max_channel_id=None,
-        max_photo_url=None,
-        yt_post_type=None,
-        yt_video_url=None,
-        yt_title=None,
-        yt_description=None,
-        yt_tags=None,
+        canva_design_id: str | None = None,
+        vk_post_type: Any = None,
+        vk_community_id: int | None = None,
+        vk_photo_url: str | None = None,
+        vk_video_link: str | None = None,
+        tg_post_type: Any = None,
+        tg_chat_id: str | None = None,
+        tg_photo_url: str | None = None,
+        fb_post_type: Any = None,
+        fb_page_id: str | None = None,
+        fb_photo_url: str | None = None,
+        li_post_type: Any = None,
+        li_image_url: str | None = None,
+        li_article_url: str | None = None,
+        li_article_title: str | None = None,
+        li_organization_id: str | None = None,
+        max_post_type: Any = None,
+        max_channel_id: str | None = None,
+        max_photo_url: str | None = None,
+        yt_post_type: Any = None,
+        yt_video_url: str | None = None,
+        yt_title: str | None = None,
+        yt_description: str | None = None,
+        yt_tags: str | None = None,
+        team_id: str | None = None,
+        project_id: str | None = None,
+        created_by_user_id: str | None = None,
+        assignee_id: str | None = None,
+        review_status: str = "draft",
     ) -> Post:
-        from app.models.enums import FBPostType, LIPostType, MAXPostType, TGPostType, VKPostType, YTPostType
+        from app.models.enums import (
+            FBPostType,
+            LIPostType,
+            MAXPostType,
+            TGPostType,
+            VKPostType,
+            YTPostType,
+        )
         post = Post(
             id=_new_id(),
             content=content,
             platforms=platforms,
+            media=media or [],
             status=PostStatus.SCHEDULED if schedule_at else PostStatus.DRAFT,
             scheduled_at=schedule_at,
             template_id=template_id,
@@ -320,80 +418,175 @@ class AppStore:
             yt_title=yt_title,
             yt_description=yt_description,
             yt_tags=yt_tags,
+            team_id=team_id,
+            project_id=project_id,
+            created_by_user_id=created_by_user_id,
+            assignee_id=assignee_id,
+            review_status=review_status,
         )
         self.posts[post.id] = post
-        self.save()
         return post
 
-    def get_post(self, post_id: str) -> Optional[Post]:
+    def get_post(self, post_id: str) -> Post | None:
         return self.posts.get(post_id)
 
     def list_posts(
         self,
         *,
-        platform: Optional[Platform] = None,
-        status: Optional[PostStatus] = None,
+        platform: Platform | None = None,
+        status: PostStatus | None = None,
+        team_id: str | None = None,
+        project_id: str | None = None,
     ) -> list[Post]:
         result = [
             p for p in self.posts.values()
             if (not platform or platform in p.platforms)
             and (not status or p.status == status)
+            and (not team_id or p.team_id == team_id)
+            and (not project_id or p.project_id == project_id)
         ]
         result.sort(key=lambda p: p.created_at, reverse=True)
         return result
 
-    def update_post(self, post_id: str, **kwargs) -> Optional[Post]:
+    def update_post(self, post_id: str, **kwargs: Any) -> Post | None:
         post = self.posts.get(post_id)
         if not post:
             return None
         for k, v in kwargs.items():
             if v is not None and hasattr(post, k):
                 setattr(post, k, v)
-        self.save()
         return post
 
     def delete_post(self, post_id: str) -> bool:
-        existed = self.posts.pop(post_id, None) is not None
-        if existed:
-            self.save()
-        return existed
+        return self.posts.pop(post_id, None) is not None
 
-    def publish_post(self, post_id: str) -> Optional[Post]:
+    def publish_post(self, post_id: str) -> Post | None:
         post = self.posts.get(post_id)
         if not post:
             return None
         post.status = PostStatus.PUBLISHED
         post.published_at = datetime.now()
-        self.save()
         return post
 
     def get_scheduled_posts(self) -> list[Post]:
         return self.list_posts(status=PostStatus.SCHEDULED)
 
-    def get_posts_for_date(self, date_str: str) -> list[Post]:
+    def get_posts_for_date(
+        self,
+        date_str: str,
+        *,
+        team_id: str | None = None,
+        project_id: str | None = None,
+    ) -> list[Post]:
         return [
             p for p in self.posts.values()
             if p.scheduled_at and p.scheduled_at.strftime("%Y-%m-%d") == date_str
+            and (not team_id or p.team_id == team_id)
+            and (not project_id or p.project_id == project_id)
         ]
 
     # ── Templates ─────────────────────────────────────────────────
+
+    # ── Workspace / auth helpers ─────────────────────────────────────────
+
+    def get_user_by_email(self, email: str) -> User | None:
+        normalized = email.strip().lower()
+        return next((u for u in self.users.values() if u.email.lower() == normalized), None)
+
+    def get_session_by_hash(self, token_hash: str) -> Session | None:
+        return next((s for s in self.sessions.values() if s.token_hash == token_hash), None)
+
+    def delete_session(self, session_id: str) -> None:
+        if session_id in self.sessions:
+            self.sessions.pop(session_id)
+
+    def get_user_membership(self, user_id: str, team_id: str) -> TeamMembership | None:
+        return next(
+            (
+                membership
+                for membership in self.team_memberships.values()
+                if membership.user_id == user_id and membership.team_id == team_id
+            ),
+            None,
+        )
+
+    def get_user_role(self, user_id: str, team_id: str) -> TeamRole | None:
+        team = self.teams.get(team_id)
+        if team and team.owner_id == user_id:
+            return TeamRole.ADMIN
+        membership = self.get_user_membership(user_id, team_id)
+        return membership.role if membership else None
+
+    def list_user_memberships(self, user_id: str) -> list[TeamMembership]:
+        memberships = [m for m in self.team_memberships.values() if m.user_id == user_id]
+        memberships.sort(key=lambda m: m.created_at)
+        return memberships
+
+    def list_projects_for_team(
+        self, team_id: str, *, include_archived: bool = False
+    ) -> list[Project]:
+        projects = [
+            p for p in self.projects.values()
+            if p.team_id == team_id and (include_archived or p.status.value == "active")
+        ]
+        projects.sort(key=lambda p: p.created_at)
+        return projects
+
+    def user_can_access_team(self, user_id: str, team_id: str) -> bool:
+        return self.get_user_role(user_id, team_id) is not None
+
+    def user_can_access_project(self, user_id: str, project_id: str) -> bool:
+        project = self.projects.get(project_id)
+        return bool(project and self.user_can_access_team(user_id, project.team_id))
+
+    def create_default_workspace_for_user(
+        self, user: User, *, migrate_orphan_posts: bool = False
+    ) -> tuple[Team, Project]:
+        existing_memberships = self.list_user_memberships(user.id)
+        if existing_memberships:
+            team = self.teams[existing_memberships[0].team_id]
+            projects = self.list_projects_for_team(team.id, include_archived=True)
+            if projects:
+                return team, projects[0]
+
+        team = Team(id=_new_id(), name=f"{user.name}'s team", owner_id=user.id)
+        project = Project(id=_new_id(), team_id=team.id, name="Default project")
+        membership = TeamMembership(
+            id=_new_id(),
+            team_id=team.id,
+            user_id=user.id,
+            role=TeamRole.ADMIN,
+        )
+        self.teams[team.id] = team
+        self.projects[project.id] = project
+        self.team_memberships[membership.id] = membership
+
+        if migrate_orphan_posts:
+            for post in self.posts.values():
+                if not post.team_id:
+                    post.team_id = team.id
+                if not post.project_id:
+                    post.project_id = project.id
+                if not post.created_by_user_id:
+                    post.created_by_user_id = user.id
+
+        return team, project
 
     def create_template(self, template: Template) -> Template:
         template.id = _new_id()
         template.created_at = datetime.now()
         template.updated_at = datetime.now()
         self.templates[template.id] = template
-        self.save()
         return template
 
-    def get_template(self, template_id: str) -> Optional[Template]:
+    def get_template(self, template_id: str) -> Template | None:
         return self.templates.get(template_id)
 
     def list_templates(
         self,
         *,
-        category: Optional[str] = None,
-        platform: Optional[Platform] = None,
+        category: str | None = None,
+        platform: Platform | None = None,
         system_only: bool = False,
         user_only: bool = False,
         favorites_only: bool = False,
@@ -407,7 +600,7 @@ class AppStore:
             and (not favorites_only or t.is_favorite)
         ]
 
-    def update_template(self, template_id: str, **kwargs) -> Optional[Template]:
+    def update_template(self, template_id: str, **kwargs: Any) -> Template | None:
         tmpl = self.templates.get(template_id)
         if not tmpl:
             return None
@@ -415,35 +608,30 @@ class AppStore:
             if v is not None and hasattr(tmpl, k):
                 setattr(tmpl, k, v)
         tmpl.updated_at = datetime.now()
-        self.save()
         return tmpl
 
     def delete_template(self, template_id: str) -> bool:
         tmpl = self.templates.get(template_id)
         if tmpl and tmpl.is_system:
             return False
-        existed = self.templates.pop(template_id, None) is not None
-        if existed:
-            self.save()
-        return existed
+        return self.templates.pop(template_id, None) is not None
 
-    def toggle_favorite(self, template_id: str) -> Optional[Template]:
+    def toggle_favorite(self, template_id: str) -> Template | None:
         tmpl = self.templates.get(template_id)
         if not tmpl:
             return None
         tmpl.is_favorite = not tmpl.is_favorite
-        self.save()
         return tmpl
 
     # ── Accounts ──────────────────────────────────────────────────
 
-    def connect_account(self, platform: Platform, username: str, *, _skip_save: bool = False) -> SocialAccount:
+    def connect_account(
+        self, platform: Platform, username: str, *, _skip_save: bool = False
+    ) -> SocialAccount:
         acc = self.accounts[platform]
         acc.connected = True
         acc.username = username
         acc.connected_at = datetime.now()
-        if not _skip_save:
-            self.save()
         return acc
 
     def disconnect_account(self, platform: Platform, *, _skip_save: bool = False) -> SocialAccount:
@@ -451,8 +639,6 @@ class AppStore:
         acc.connected = False
         acc.username = None
         acc.connected_at = None
-        if not _skip_save:
-            self.save()
         return acc
 
     def get_account(self, platform: Platform) -> SocialAccount:
@@ -470,7 +656,6 @@ class AppStore:
         acc = self.connect_account(Platform.VK, username, _skip_save=True)
         if avatar:
             acc.avatar_url = avatar
-        self.save()
         return acc
 
     def clear_vk_credentials(self) -> SocialAccount:
@@ -478,7 +663,6 @@ class AppStore:
         self.vk_token = ""
         self.vk_user_id = 0
         acc = self.disconnect_account(Platform.VK, _skip_save=True)
-        self.save()
         return acc
 
     def set_tg_credentials(
@@ -487,7 +671,6 @@ class AppStore:
         """Set Telegram bot token and connect the account."""
         self.tg_bot_token = bot_token
         acc = self.connect_account(Platform.TELEGRAM, f"@{bot_username}", _skip_save=True)
-        self.save()
         return acc
 
     def clear_tg_credentials(self) -> SocialAccount:
@@ -495,7 +678,6 @@ class AppStore:
         self.tg_bot_token = ""
         self.tg_channels = []
         acc = self.disconnect_account(Platform.TELEGRAM, _skip_save=True)
-        self.save()
         return acc
 
     def set_fb_credentials(
@@ -503,7 +685,7 @@ class AppStore:
         user_token: str,
         username: str,
         avatar: str | None = None,
-        pages: list[dict] | None = None,
+        pages: list[dict[str, Any]] | None = None,
     ) -> SocialAccount:
         """Set Facebook user token, pages, and connect the account."""
         self.fb_user_token = user_token
@@ -519,7 +701,6 @@ class AppStore:
         acc = self.connect_account(Platform.FACEBOOK, username, _skip_save=True)
         if avatar:
             acc.avatar_url = avatar
-        self.save()
         return acc
 
     def clear_fb_credentials(self) -> SocialAccount:
@@ -527,7 +708,6 @@ class AppStore:
         self.fb_user_token = ""
         self.fb_pages = []
         acc = self.disconnect_account(Platform.FACEBOOK, _skip_save=True)
-        self.save()
         return acc
 
     def set_twitter_credentials(
@@ -543,7 +723,6 @@ class AppStore:
         acc = self.connect_account(Platform.TWITTER, username, _skip_save=True)
         if avatar:
             acc.avatar_url = avatar
-        self.save()
         return acc
 
     def clear_twitter_credentials(self) -> SocialAccount:
@@ -551,7 +730,6 @@ class AppStore:
         self.twitter_access_token = ""
         self.twitter_refresh_token = ""
         acc = self.disconnect_account(Platform.TWITTER, _skip_save=True)
-        self.save()
         return acc
 
     def set_li_credentials(
@@ -560,7 +738,7 @@ class AppStore:
         person_id: str,
         username: str,
         avatar: str | None = None,
-        organizations: list[dict] | None = None,
+        organizations: list[dict[str, Any]] | None = None,
     ) -> SocialAccount:
         """Set LinkedIn access token, person ID, orgs, and connect the account."""
         self.li_access_token = access_token
@@ -572,7 +750,6 @@ class AppStore:
         acc = self.connect_account(Platform.LINKEDIN, username, _skip_save=True)
         if avatar:
             acc.avatar_url = avatar
-        self.save()
         return acc
 
     def clear_li_credentials(self) -> SocialAccount:
@@ -581,20 +758,17 @@ class AppStore:
         self.li_person_id = ""
         self.li_organizations = []
         acc = self.disconnect_account(Platform.LINKEDIN, _skip_save=True)
-        self.save()
         return acc
 
-    def add_tg_channel(self, channel: dict) -> None:
+    def add_tg_channel(self, channel: dict[str, Any]) -> None:
         """Add a Telegram channel/group to the saved list."""
         # Remove if already exists
         self.tg_channels = [c for c in self.tg_channels if c["id"] != channel["id"]]
         self.tg_channels.append(channel)
-        self.save()
 
     def remove_tg_channel(self, chat_id: str) -> None:
         """Remove a saved channel/group."""
         self.tg_channels = [c for c in self.tg_channels if str(c["id"]) != str(chat_id)]
-        self.save()
 
     # ── MAX ────────────────────────────────────────────────────────
 
@@ -604,7 +778,6 @@ class AppStore:
         """Set MAX bot token and connect the account."""
         self.max_bot_token = bot_token
         acc = self.connect_account(Platform.MAX, bot_name, _skip_save=True)
-        self.save()
         return acc
 
     def clear_max_credentials(self) -> SocialAccount:
@@ -612,19 +785,16 @@ class AppStore:
         self.max_bot_token = ""
         self.max_channels = []
         acc = self.disconnect_account(Platform.MAX, _skip_save=True)
-        self.save()
         return acc
 
-    def add_max_channel(self, channel: dict) -> None:
+    def add_max_channel(self, channel: dict[str, Any]) -> None:
         """Add a MAX channel to the saved list."""
         self.max_channels = [c for c in self.max_channels if c["id"] != channel["id"]]
         self.max_channels.append(channel)
-        self.save()
 
     def remove_max_channel(self, channel_id: str) -> None:
         """Remove a saved MAX channel."""
         self.max_channels = [c for c in self.max_channels if str(c["id"]) != str(channel_id)]
-        self.save()
 
     # ── YouTube ────────────────────────────────────────────────────
 
@@ -643,7 +813,6 @@ class AppStore:
         acc = self.connect_account(Platform.YOUTUBE, channel_title, _skip_save=True)
         if thumbnail:
             acc.avatar_url = thumbnail
-        self.save()
         return acc
 
     def clear_yt_credentials(self) -> SocialAccount:
@@ -652,14 +821,12 @@ class AppStore:
         self.yt_refresh_token = ""
         self.yt_channel_id = ""
         acc = self.disconnect_account(Platform.YOUTUBE, _skip_save=True)
-        self.save()
         return acc
 
     # ── Canva ──────────────────────────────────────────────────────
 
     def add_canva_design(self, design: CanvaDesign) -> CanvaDesign:
         self.canva_designs[design.id] = design
-        self.save()
         return design
 
     def list_canva_designs(self) -> list[CanvaDesign]:
@@ -669,30 +836,30 @@ class AppStore:
             reverse=True,
         )
 
-    def get_canva_design(self, design_id: str) -> Optional[CanvaDesign]:
+    def get_canva_design(self, design_id: str) -> CanvaDesign | None:
         return self.canva_designs.get(design_id)
 
     def delete_canva_design(self, design_id: str) -> bool:
-        existed = self.canva_designs.pop(design_id, None) is not None
-        if existed:
-            self.save()
-        return existed
+        return self.canva_designs.pop(design_id, None) is not None
 
     def set_canva_credentials(
         self, token: CanvaToken, user: CanvaUserProfile
     ) -> None:
         self.canva_token = token
         self.canva_user = user
-        self.save()
 
     def clear_canva_credentials(self) -> None:
         self.canva_token = None
         self.canva_user = None
         self.canva_designs.clear()
-        self.save()
 
     def is_canva_connected(self) -> bool:
         return self.canva_token is not None and self.canva_user is not None
+
+
+def get_store() -> AppStore:
+    """Return the singleton AppStore instance."""
+    return store
 
 
 store = AppStore()

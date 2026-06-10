@@ -5,17 +5,16 @@ Falls back to placeholder images in mock mode.
 """
 from __future__ import annotations
 
-import base64
 import logging
 import uuid
-from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
-from app.config import AI_MOCK, HF_API_TOKEN, BASE_DIR
-from app.models.features import GenerateImageRequest, GeneratedImage, ImageSize, ImageStyle
-from app.store.store import store
+from app.config import AI_MOCK, BASE_DIR
+from app.models.features import GeneratedImage, GenerateImageRequest, ImageSize, ImageStyle
+from app.store.store import get_store, store
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +51,8 @@ _IMAGES_DIR.mkdir(parents=True, exist_ok=True)
 
 async def _generate_with_hf(prompt: str, style: ImageStyle, w: int, h: int) -> str | None:
     """Generate image using HuggingFace Inference API. Returns local file path or None."""
-    if not HF_API_TOKEN:
+    hf_token = get_store().get_ai_token("hf_api_token")
+    if not hf_token:
         return None
     try:
         import httpx
@@ -62,7 +62,7 @@ async def _generate_with_hf(prompt: str, style: ImageStyle, w: int, h: int) -> s
         async with httpx.AsyncClient(timeout=120.0) as client:
             resp = await client.post(
                 "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
-                headers={"Authorization": f"Bearer {HF_API_TOKEN}"},
+                headers={"Authorization": f"Bearer {hf_token}"},
                 json={
                     "inputs": full_prompt,
                     "parameters": {"width": min(w, 1024), "height": min(h, 1024)},
@@ -82,14 +82,14 @@ async def _generate_with_hf(prompt: str, style: ImageStyle, w: int, h: int) -> s
 
 
 @router.post("/generate")
-async def generate_image(req: GenerateImageRequest):
+async def generate_image(req: GenerateImageRequest) -> Any:
     """Generate an image from a text prompt."""
     w, h = _SIZE_PIXELS.get(req.size, (1080, 1080))
 
     url = None
     note = None
 
-    if not AI_MOCK and HF_API_TOKEN:
+    if not AI_MOCK and get_store().get_ai_token("hf_api_token"):
         url = await _generate_with_hf(req.prompt, req.style, w, h)
         if url:
             note = "Generated with FLUX.1-schnell via HuggingFace"
@@ -112,7 +112,7 @@ async def generate_image(req: GenerateImageRequest):
 
 
 @router.get("/file/{filename}")
-async def serve_generated_image(filename: str):
+async def serve_generated_image(filename: str) -> Any:
     """Serve a locally generated image file."""
     filepath = _IMAGES_DIR / filename
     if not filepath.exists() or not filepath.is_file():
@@ -121,13 +121,13 @@ async def serve_generated_image(filename: str):
 
 
 @router.get("/history")
-async def list_generated_images(limit: int = 20):
+async def list_generated_images(limit: int = 20) -> Any:
     images = sorted(store.generated_images.values(), key=lambda i: i.created_at, reverse=True)
     return {"images": [i.model_dump() for i in images[:limit]]}
 
 
 @router.get("/{image_id}")
-async def get_image(image_id: str):
+async def get_image(image_id: str) -> Any:
     img = store.generated_images.get(image_id)
     if not img:
         raise HTTPException(404, "Image not found")
@@ -135,7 +135,7 @@ async def get_image(image_id: str):
 
 
 @router.delete("/{image_id}")
-async def delete_image(image_id: str):
+async def delete_image(image_id: str) -> Any:
     if image_id not in store.generated_images:
         raise HTTPException(404, "Image not found")
     store.generated_images.pop(image_id)
@@ -144,7 +144,7 @@ async def delete_image(image_id: str):
 
 
 @router.get("/styles/list")
-async def list_styles():
+async def list_styles() -> Any:
     return {
         "styles": [
             {"id": s.value, "name": s.value.capitalize(), "description": f"Generate {s.value}-style images"}

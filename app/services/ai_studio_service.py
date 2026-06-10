@@ -25,12 +25,12 @@ import uuid
 import wave
 import zlib
 from pathlib import Path
-from typing import Optional
+from typing import Any
 from urllib.parse import quote
 
 import httpx
 
-from app.config import HF_API_TOKEN, AI_MOCK, BASE_DIR, GROQ_API_KEY, GEMINI_API_KEY
+from app.config import AI_MOCK, BASE_DIR, GEMINI_API_KEY, GROQ_API_KEY
 from app.models.ai_studio import (
     AvatarStyle,
     GeneratedAsset,
@@ -47,6 +47,7 @@ from app.models.ai_studio import (
     VideoStatus,
     VoiceLanguage,
 )
+from app.store.store import get_store
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ STUDIO_TMP_DIR.mkdir(exist_ok=True)
 
 HF_BASE = "https://router.huggingface.co/hf-inference/models"
 
-_client: Optional[httpx.AsyncClient] = None
+_client: httpx.AsyncClient | None = None
 
 
 def _get_client() -> httpx.AsyncClient:
@@ -76,8 +77,9 @@ def _new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
-def _hf_headers() -> dict:
-    return {"Authorization": f"Bearer {HF_API_TOKEN}"}
+def _hf_headers() -> dict[str, str]:
+    token = get_store().get_ai_token("hf_api_token")
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 
 def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
@@ -121,7 +123,7 @@ def _save_placeholder_image(
 
 # ── LLM helpers ──────────────────────────────────────────────
 
-async def _call_groq(prompt: str, system: str = "") -> Optional[str]:
+async def _call_groq(prompt: str, system: str = "") -> str | None:
     """Call Groq API for text generation."""
     if not GROQ_API_KEY:
         return None
@@ -149,7 +151,7 @@ async def _call_groq(prompt: str, system: str = "") -> Optional[str]:
         return None
 
 
-async def _call_gemini(prompt: str) -> Optional[str]:
+async def _call_gemini(prompt: str) -> str | None:
     """Call Gemini API as fallback."""
     if not GEMINI_API_KEY:
         return None
@@ -170,7 +172,7 @@ async def _call_gemini(prompt: str) -> Optional[str]:
         return None
 
 
-async def _call_llm(prompt: str, system: str = "") -> Optional[str]:
+async def _call_llm(prompt: str, system: str = "") -> str | None:
     """Try Groq first, fallback to Gemini."""
     result = await _call_groq(prompt, system)
     if result:
@@ -221,7 +223,8 @@ async def generate_image(req: StudioImageRequest) -> GeneratedAsset:
     """Generate image using FLUX.1-schnell via HuggingFace."""
     asset_id = _new_id()
 
-    if AI_MOCK or not HF_API_TOKEN:
+    hf_token = get_store().get_ai_token("hf_api_token")
+    if AI_MOCK or not hf_token:
         url = _save_placeholder_image(
             asset_id=asset_id,
             subdir="images",
@@ -419,7 +422,7 @@ def _generate_ambient_music(duration: float, genre: str) -> bytes:
     num_samples = int(sample_rate * duration)
 
     # Genre-based parameters
-    genre_params = {
+    genre_params: dict[str, Any] = {
         "pop": {"base_freq": 261.63, "chord": [1, 1.25, 1.5], "tempo": 2.0, "brightness": 0.5},
         "lofi": {"base_freq": 220.0, "chord": [1, 1.2, 1.5, 1.875], "tempo": 1.2, "brightness": 0.3},
         "cinematic": {"base_freq": 196.0, "chord": [1, 1.25, 1.5, 2.0], "tempo": 0.8, "brightness": 0.4},
@@ -429,10 +432,10 @@ def _generate_ambient_music(duration: float, genre: str) -> bytes:
         "upbeat": {"base_freq": 329.63, "chord": [1, 1.25, 1.5], "tempo": 2.5, "brightness": 0.6},
     }
     params = genre_params.get(genre, genre_params["ambient"])
-    base = params["base_freq"]
-    chord = params["chord"]
-    tempo = params["tempo"]
-    brightness = params["brightness"]
+    base: float = params["base_freq"]
+    chord: list[float] = params["chord"]
+    tempo: float = params["tempo"]
+    brightness: float = params["brightness"]
 
     samples = []
     for i in range(num_samples):
@@ -620,7 +623,7 @@ def _synth_bell(sr: int) -> bytes:
     samples = []
     for i in range(n):
         t = i / sr
-        val = sum(a * math.sin(2 * math.pi * f * t) for f, a in zip(freqs, amps))
+        val = sum(a * math.sin(2 * math.pi * f * t) for f, a in zip(freqs, amps, strict=False))
         env = math.exp(-t * 1.5)
         samples.append(int(max(-1, min(1, val * env)) * 32767))
     return _samples_to_wav(samples, sr)
@@ -666,7 +669,8 @@ async def generate_avatar(req: StudioAvatarRequest) -> GeneratedAsset:
 
     full_prompt = f"{gender_hint.get(req.gender, 'person')}, {req.description}, {style_prompts.get(req.style, style_prompts[AvatarStyle.REALISTIC])}"
 
-    if AI_MOCK or not HF_API_TOKEN:
+    hf_token = get_store().get_ai_token("hf_api_token")
+    if AI_MOCK or not hf_token:
         url = _save_placeholder_image(
             asset_id=asset_id,
             subdir="avatars",
@@ -713,7 +717,9 @@ async def generate_avatar(req: StudioAvatarRequest) -> GeneratedAsset:
 
 # ── VIDEO ASSEMBLY (ffmpeg) ───────────────────────────────────
 
-def _url_to_filepath(url: str) -> Optional[Path]:
+def _url_to_filepath(url: str | None) -> Path | None:
+    if not url:
+        return None
     """Convert an API URL like /api/v1/ai-studio/files/images/abc.png to a local path."""
     if not url:
         return None
@@ -728,7 +734,7 @@ def _url_to_filepath(url: str) -> Optional[Path]:
     return None
 
 
-def _assemble_video(project: VideoProject) -> Optional[str]:
+def _assemble_video(project: VideoProject) -> str | None:
     """Assemble a video from scene images + audio using ffmpeg.
 
     Creates a slideshow video with:
@@ -812,7 +818,7 @@ def _assemble_video(project: VideoProject) -> Optional[str]:
                     scene_out,
                 ]
 
-            result = subprocess.run(cmd, capture_output=True, timeout=180)
+            result = subprocess.run(cmd, capture_output=True, timeout=180)  # noqa: S603
             if result.returncode == 0 and os.path.exists(scene_out):
                 scene_videos.append(scene_out)
             else:
@@ -838,7 +844,7 @@ def _assemble_video(project: VideoProject) -> Optional[str]:
             "-movflags", "+faststart",
             concat_out,
         ]
-        result = subprocess.run(cmd, capture_output=True, timeout=240)
+        result = subprocess.run(cmd, capture_output=True, timeout=240)  # noqa: S603
         if result.returncode != 0:
             err = result.stderr.decode("utf-8", "replace")
             logger.error(f"ffmpeg concat error: {err[-600:]}")
@@ -863,10 +869,10 @@ def _assemble_video(project: VideoProject) -> Optional[str]:
                 "-shortest",
                 str(final_path),
             ]
-            result = subprocess.run(cmd, capture_output=True, timeout=120)
+            result = subprocess.run(cmd, capture_output=True, timeout=120)  # noqa: S603
             if result.returncode != 0:
                 # Fallback: just copy without music
-                logger.warning(f"ffmpeg music mix failed, using video without music")
+                logger.warning("ffmpeg music mix failed, using video without music")
                 shutil.copy2(concat_out, str(final_path))
         else:
             shutil.copy2(concat_out, str(final_path))
@@ -935,8 +941,8 @@ async def create_video_project(req: StudioVideoRequest) -> VideoProject:
 
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
-            img_asset = results[0] if not isinstance(results[0], Exception) else None
-            voice_asset = results[1] if len(results) > 1 and not isinstance(results[1], Exception) else None
+            img_asset = results[0] if not isinstance(results[0], BaseException) else None
+            voice_asset = results[1] if len(results) > 1 and not isinstance(results[1], BaseException) else None
 
             video_scene = VideoScene(
                 index=i,
@@ -981,7 +987,7 @@ async def create_video_project(req: StudioVideoRequest) -> VideoProject:
 
         # Step 6: Assemble final video with ffmpeg
         project.status = VideoStatus.COMPOSING
-        video_url: Optional[str] = None
+        video_url: str | None = None
         try:
             video_url = await asyncio.get_event_loop().run_in_executor(
                 None, _assemble_video, project
@@ -1015,7 +1021,7 @@ async def create_video_project(req: StudioVideoRequest) -> VideoProject:
 
 # ── Helpers ───────────────────────────────────────────────────
 
-def _parse_scenes(script_text: str | None, num_scenes: int, total_duration: float) -> list[dict]:
+def _parse_scenes(script_text: str | None, num_scenes: int, total_duration: float) -> list[dict[str, Any]]:
     """Parse scenes from LLM's JSON output, with fallback."""
     if script_text:
         import re
@@ -1055,7 +1061,7 @@ def _get_wav_duration(data: bytes) -> float:
             rate = wf.getframerate()
             if rate > 0:
                 return frames / rate
-    except Exception:
+    except Exception:  # noqa: S110
         pass
     return 0.0
 
@@ -1087,14 +1093,14 @@ def _ffprobe_duration(path: Path) -> float:
     if not ffprobe:
         return 0.0
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603
             [ffprobe, "-v", "error", "-show_entries", "format=duration",
              "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
             capture_output=True, timeout=30,
         )
         if result.returncode == 0:
             return float(result.stdout.decode().strip() or 0)
-    except Exception:
+    except Exception:  # noqa: S110
         pass
     return 0.0
 
@@ -1105,7 +1111,7 @@ def _has_audio_stream(path: Path) -> bool:
     if not ffprobe:
         return False
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603
             [ffprobe, "-v", "error", "-select_streams", "a",
              "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
             capture_output=True, timeout=30,
@@ -1135,7 +1141,7 @@ async def _generate_voiceover_text(topic: str, duration: float, language: VoiceL
         try:
             data = json.loads(text)
             text = data.get("voiceover") or data.get("text") or text
-        except Exception:
+        except Exception:  # noqa: S110
             pass
     return text or topic
 
@@ -1143,8 +1149,8 @@ async def _generate_voiceover_text(topic: str, duration: float, language: VoiceL
 async def create_video_from_clip(
     video_bytes: bytes,
     original_filename: str,
-    script_text: Optional[str] = None,
-    topic: Optional[str] = None,
+    script_text: str | None = None,
+    topic: str | None = None,
     language: VoiceLanguage = VoiceLanguage.RU,
     music_enabled: bool = False,
     music_genre: MusicGenre = MusicGenre.CORPORATE,
@@ -1284,14 +1290,12 @@ async def create_video_from_clip(
             ]
 
         result = await asyncio.get_event_loop().run_in_executor(
-            None, lambda: subprocess.run(cmd, capture_output=True, timeout=600)
+            None, lambda: subprocess.run(cmd, capture_output=True, timeout=600)  # noqa: S603
         )
         if result.returncode != 0:
             err = result.stderr.decode("utf-8", "replace")
             logger.error(f"video-from-clip ffmpeg error: {err[-800:]}")
             # Retry once re-encoding video (copy can fail on unusual inputs)
-            retry_cmd = [a if a != "copy" or cmd[cmd.index(a) - 1] != "-c:v"
-                         else "libx264" for a in cmd]
             # Simpler: rebuild with -c:v libx264
             if "-c:v" in cmd:
                 ci = cmd.index("-c:v")
@@ -1301,7 +1305,7 @@ async def create_video_from_clip(
                 cmd.insert(ci + 4, "-pix_fmt")
                 cmd.insert(ci + 5, "yuv420p")
             result = await asyncio.get_event_loop().run_in_executor(
-                None, lambda: subprocess.run(cmd, capture_output=True, timeout=900)
+                None, lambda: subprocess.run(cmd, capture_output=True, timeout=900)  # noqa: S603
             )
             if result.returncode != 0:
                 err2 = result.stderr.decode("utf-8", "replace")

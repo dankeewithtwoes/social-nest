@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -45,42 +46,42 @@ STUDIO_DIR = BASE_DIR / "data" / "ai_studio"
 # ── Individual AI endpoints ───────────────────────────────────
 
 @router.post("/text")
-async def api_generate_text(req: StudioTextRequest):
+async def api_generate_text(req: StudioTextRequest) -> Any:
     """Generate text/script with Qwen."""
     asset = await studio.generate_text(req)
     return {"asset": asset.model_dump()}
 
 
 @router.post("/image")
-async def api_generate_image(req: StudioImageRequest):
+async def api_generate_image(req: StudioImageRequest) -> Any:
     """Generate image with FLUX."""
     asset = await studio.generate_image(req)
     return {"asset": asset.model_dump()}
 
 
 @router.post("/voice")
-async def api_generate_voice(req: StudioVoiceRequest):
+async def api_generate_voice(req: StudioVoiceRequest) -> Any:
     """Generate voiceover with MMS-TTS."""
     asset = await studio.generate_voice(req)
     return {"asset": asset.model_dump()}
 
 
 @router.post("/music")
-async def api_generate_music(req: StudioMusicRequest):
+async def api_generate_music(req: StudioMusicRequest) -> Any:
     """Generate background music with MusicGen."""
     asset = await studio.generate_music(req)
     return {"asset": asset.model_dump()}
 
 
 @router.post("/sound")
-async def api_generate_sound(req: StudioSoundRequest):
+async def api_generate_sound(req: StudioSoundRequest) -> Any:
     """Generate sound effect."""
     asset = await studio.generate_sound(req)
     return {"asset": asset.model_dump()}
 
 
 @router.post("/avatar")
-async def api_generate_avatar(req: StudioAvatarRequest):
+async def api_generate_avatar(req: StudioAvatarRequest) -> Any:
     """Generate AI avatar image."""
     asset = await studio.generate_avatar(req)
     return {"asset": asset.model_dump()}
@@ -89,7 +90,7 @@ async def api_generate_avatar(req: StudioAvatarRequest):
 # ── Video Pipeline ────────────────────────────────────────────
 
 @router.post("/video")
-async def api_create_video(req: StudioVideoRequest):
+async def api_create_video(req: StudioVideoRequest) -> Any:
     """Create a full video project using the AI pipeline."""
     project = await studio.create_video_project(req)
     _projects[project.id] = project
@@ -105,7 +106,7 @@ async def api_create_video_from_clip(
     music_enabled: bool = Form(default=False),
     music_genre: MusicGenre = Form(default=MusicGenre.CORPORATE),
     keep_original_audio: bool = Form(default=True),
-):
+) -> Any:
     """Add AI voiceover (+optional music) onto a user-uploaded video clip."""
     if not (script or topic):
         raise HTTPException(400, "Нужно указать topic или script")
@@ -131,7 +132,7 @@ async def api_create_video_from_clip(
 
 
 @router.get("/video/{project_id}")
-async def api_get_video_project(project_id: str):
+async def api_get_video_project(project_id: str) -> Any:
     """Get video project by ID."""
     project = _projects.get(project_id)
     if not project:
@@ -140,14 +141,14 @@ async def api_get_video_project(project_id: str):
 
 
 @router.get("/video")
-async def api_list_video_projects(limit: int = 20):
+async def api_list_video_projects(limit: int = 20) -> Any:
     """List all video projects."""
     projects = sorted(_projects.values(), key=lambda p: p.created_at, reverse=True)
     return {"projects": [p.model_dump() for p in projects[:limit]]}
 
 
 @router.delete("/video/{project_id}")
-async def api_delete_video_project(project_id: str):
+async def api_delete_video_project(project_id: str) -> Any:
     """Delete a video project."""
     if project_id not in _projects:
         raise HTTPException(404, "Project not found")
@@ -158,12 +159,21 @@ async def api_delete_video_project(project_id: str):
 # ── File serving ──────────────────────────────────────────────
 
 @router.get("/files/{subdir}/{filename}")
-async def serve_studio_file(subdir: str, filename: str):
+async def serve_studio_file(subdir: str, filename: str) -> Any:
     """Serve generated studio files (images, audio, video, avatars)."""
     allowed_dirs = {"images", "audio", "video", "avatars"}
     if subdir not in allowed_dirs:
         raise HTTPException(400, "Invalid directory")
-    filepath = STUDIO_DIR / subdir / filename
+    # Sanitize inputs to prevent path traversal.
+    safe_subdir = Path(subdir).name
+    safe_name = Path(filename).name
+    if not safe_subdir or not safe_name:
+        raise HTTPException(400, "Invalid path")
+    filepath = (STUDIO_DIR / safe_subdir / safe_name).resolve()
+    try:
+        filepath.relative_to((STUDIO_DIR / safe_subdir).resolve())
+    except (ValueError, RuntimeError):
+        raise HTTPException(400, "Invalid filename") from None
     if not filepath.exists() or not filepath.is_file():
         raise HTTPException(404, "File not found")
     media_types = {
@@ -181,11 +191,12 @@ async def serve_studio_file(subdir: str, filename: str):
 # ── Status / capabilities ────────────────────────────────────
 
 @router.get("/capabilities")
-async def api_capabilities():
+async def api_capabilities() -> Any:
     """Return available AI Studio capabilities."""
-    from app.config import HF_API_TOKEN, AI_MOCK, GROQ_API_KEY, GEMINI_API_KEY
+    from app.config import AI_MOCK, GEMINI_API_KEY, GROQ_API_KEY
+    from app.store.store import get_store
     has_llm = bool(GROQ_API_KEY) or bool(GEMINI_API_KEY) or AI_MOCK
-    has_image = bool(HF_API_TOKEN) or AI_MOCK
+    has_image = bool(get_store().get_ai_token("hf_api_token")) or AI_MOCK
     return {
         "capabilities": [
             {
