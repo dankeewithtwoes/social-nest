@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from .account import AccountSettings, ConnectAccountRequest, SocialAccount
 from .ai import (
     AIAdaptRequest,
@@ -18,6 +20,7 @@ from .analytics import (
     TimeSlot,
     TopPost,
 )
+from .auth import LoginRequest, RegisterRequest, Session, User, UserPublic
 from .canva import CanvaCreateRequest, CanvaDesign, CanvaImportRequest, CanvaPreset
 from .enums import (
     AIRequestType,
@@ -42,3 +45,55 @@ from .template import (
     Placeholder,
     Template,
 )
+
+__all__ = [
+    "AccountSettings",
+    "LoginRequest",
+    "CanvaCreateRequest",
+    'ConnectAccountRequest',
+    'SocialAccount',
+    'AIAdaptRequest',
+    'AIGenerationRequest',
+    'AIGenerationResponse',
+    'AIHashtagsRequest',
+    'AIIdeasRequest',
+    'AIIdeasResponse',
+    'AIImproveRequest',
+    'ContentIdea',
+    ')',
+    'AnalyticsFilter',
+    'AnalyticsSummary',
+    'DailyStats',
+    'HeatmapCell',
+    'PlatformAnalytics',
+    'TimeSlot',
+    'TopPost',
+    ')',
+    'RegisterRequest',
+    'Session',
+    'User',
+    'UserPublic',
+    'CanvaDesign',
+    'CanvaImportRequest',
+    'CanvaPreset',
+    'AIRequestType',
+    'AnalyticsPeriod',
+    'ContentLength',
+    'Platform',
+    'PostGoal',
+    'PostStatus',
+    'TemplateCategory',
+    'ToneOfVoice',
+    ')',
+    'CreatePostRequest',
+    'MediaItem',
+    'Post',
+    'PostAnalytics',
+    'UpdatePostRequest',
+    ')',
+    'CreateTemplateRequest',
+    'FillTemplateRequest',
+    'Placeholder',
+    'Template',
+    ')',
+]

@@ -1,0 +1,109 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "social-nest"
+version = "2.0.0"
+description = "FastAPI application for planning, generating, publishing, and analyzing social media content"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.115.6",
+    "uvicorn[standard]==0.34.0",
+    "pydantic==2.10.4",
+    "pydantic-settings==2.2.1",
+    "python-dateutil==2.9.0",
+    "httpx==0.28.1",
+    "python-multipart==0.0.20",
+    "apscheduler==3.10.4",
+    "Pillow==11.0.0",
+    "reportlab==4.4.10",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "httpx>=0.28",
+    "ruff>=0.4",
+    "mypy>=1.10",
+    "types-python-dateutil>=2.9",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+
+# ── Ruff: linter + formatter (replaces flake8 + black + isort) ──
+[tool.ruff]
+target-version = "py312"
+line-length = 200
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # Pyflakes
+    "I",   # isort
+    "N",   # pep8-naming
+    "W",   # pycodestyle warnings
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "SIM", # flake8-simplify
+    "ASYNC", # flake8-async
+    "S",   # flake8-bandit (security)
+]
+ignore = [
+    "S101",  # assert in tests is fine
+    "S105",  # hardcoded passwords in tests/fixtures
+    "S311",  # pseudo-random generators (mock data)
+    "E402",  # allow docstrings before imports (from __future__)
+    "B008",  # FastAPI standard: Depends(), File(), Form(), Query() in defaults
+    "UP042", # StrEnum migration (potential breakage)
+    "ASYNC221", "ASYNC240", # blocking sync calls in async (MVP)
+    "SIM102", "SIM105", "SIM108", "SIM117", # style simplifications
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+# ── Pytest ──
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+python_files = ["test_*.py", "*_test.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-ra -q --tb=short"
+
+# ── mypy ──
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_return_any = false
+warn_unused_configs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+module = ["apscheduler.*", "dateutil.*"]
+ignore_missing_imports = true
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S106", "S603", "S607"]
+"app/constants/ai_prompts.py" = ["E501"]
+"app/services/ai_service.py" = ["E501"]
+"app/services/ai_studio_service.py" = ["E501"]
+"tests/test_n8n_api.py" = ["E501"]

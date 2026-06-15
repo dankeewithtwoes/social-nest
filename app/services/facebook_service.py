@@ -1,11 +1,10 @@
 """Facebook Graph API integration service."""
 from __future__ import annotations
 
-from typing import Optional
-
-import httpx
+from typing import Any
 
 from app.config import FACEBOOK_APP_ID, FACEBOOK_APP_SECRET
+from app.services.http_client import get_http_client
 
 GRAPH_API = "https://graph.facebook.com/v21.0"
 
@@ -26,78 +25,78 @@ def get_oauth_url() -> str:
     )
 
 
-async def exchange_code(code: str) -> dict:
+async def exchange_code(code: str) -> dict[str, Any]:
     """Exchange authorization code for a short-lived user token."""
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.get(
-            f"{GRAPH_API}/oauth/access_token",
-            params={
-                "client_id": FACEBOOK_APP_ID,
-                "client_secret": FACEBOOK_APP_SECRET,
-                "redirect_uri": REDIRECT_URI,
-                "code": code,
-            },
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{GRAPH_API}/oauth/access_token",
+        params={
+            "client_id": FACEBOOK_APP_ID,
+            "client_secret": FACEBOOK_APP_SECRET.get_secret_value(),  # type: ignore[union-attr]
+            "redirect_uri": REDIRECT_URI,
+            "code": code,
+        },
+    )
     data = r.json()
     if "error" in data:
         return {"error": data["error"].get("message", str(data["error"]))}
     return data  # {access_token, token_type, expires_in}
 
 
-async def get_long_lived_token(short_token: str) -> dict:
+async def get_long_lived_token(short_token: str) -> dict[str, Any]:
     """Exchange short-lived token for a long-lived user token (~60 days)."""
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.get(
-            f"{GRAPH_API}/oauth/access_token",
-            params={
-                "grant_type": "fb_exchange_token",
-                "client_id": FACEBOOK_APP_ID,
-                "client_secret": FACEBOOK_APP_SECRET,
-                "fb_exchange_token": short_token,
-            },
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{GRAPH_API}/oauth/access_token",
+        params={
+            "grant_type": "fb_exchange_token",
+            "client_id": FACEBOOK_APP_ID,
+            "client_secret": FACEBOOK_APP_SECRET.get_secret_value(),  # type: ignore[union-attr]
+            "fb_exchange_token": short_token,
+        },
+    )
     data = r.json()
     if "error" in data:
         return {"error": data["error"].get("message", str(data["error"]))}
     return data  # {access_token, token_type, expires_in}
 
 
-async def get_user_info(user_token: str) -> dict:
+async def get_user_info(user_token: str) -> dict[str, Any]:
     """Get basic user info."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.get(
-            f"{GRAPH_API}/me",
-            params={"access_token": user_token, "fields": "id,name,picture"},
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{GRAPH_API}/me",
+        params={"access_token": user_token, "fields": "id,name,picture"},
+    )
     data = r.json()
     if "error" in data:
         return {"error": data["error"].get("message", str(data["error"]))}
     return data
 
 
-async def get_pages(user_token: str) -> list[dict]:
+async def get_pages(user_token: str) -> list[dict[str, Any]]:
     """Get pages the user manages (with page access tokens)."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.get(
-            f"{GRAPH_API}/me/accounts",
-            params={
-                "access_token": user_token,
-                "fields": "id,name,access_token,picture,fan_count",
-            },
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{GRAPH_API}/me/accounts",
+        params={
+            "access_token": user_token,
+            "fields": "id,name,access_token,picture,fan_count",
+        },
+    )
     data = r.json()
     if "error" in data:
         return []
     return data.get("data", [])
 
 
-async def publish_post(page_token: str, page_id: str, message: str) -> dict:
+async def publish_post(page_token: str, page_id: str, message: str) -> dict[str, Any]:
     """Publish a text post to a Facebook page feed."""
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(
-            f"{GRAPH_API}/{page_id}/feed",
-            data={"message": message, "access_token": page_token},
-        )
+    client = get_http_client()
+    r = await client.post(
+        f"{GRAPH_API}/{page_id}/feed",
+        data={"message": message, "access_token": page_token},
+    )
     data = r.json()
     if "error" in data:
         return {"error": data["error"].get("message", str(data["error"]))}
@@ -108,17 +107,17 @@ async def publish_photo_post(
     page_token: str,
     page_id: str,
     photo_url: str,
-    caption: Optional[str] = None,
-) -> dict:
+    caption: str | None = None,
+) -> dict[str, Any]:
     """Publish a photo post to a Facebook page."""
-    payload: dict = {"url": photo_url, "access_token": page_token}
+    payload: dict[str, Any] = {"url": photo_url, "access_token": page_token}
     if caption:
         payload["caption"] = caption
-    async with httpx.AsyncClient(timeout=30) as client:
-        r = await client.post(
-            f"{GRAPH_API}/{page_id}/photos",
-            data=payload,
-        )
+    client = get_http_client()
+    r = await client.post(
+        f"{GRAPH_API}/{page_id}/photos",
+        data=payload,
+    )
     data = r.json()
     if "error" in data:
         return {"error": data["error"].get("message", str(data["error"]))}
@@ -129,36 +128,36 @@ async def publish_story(
     page_token: str,
     page_id: str,
     photo_url: str,
-) -> dict:
+) -> dict[str, Any]:
     """Publish a photo story to a Facebook page.
 
     Uses the Page Photo Stories endpoint.
     The photo must be publicly accessible via URL.
     """
-    async with httpx.AsyncClient(timeout=30) as client:
-        r = await client.post(
-            f"{GRAPH_API}/{page_id}/photo_stories",
-            data={"photo_url": photo_url, "access_token": page_token},
-        )
+    client = get_http_client()
+    r = await client.post(
+        f"{GRAPH_API}/{page_id}/photo_stories",
+        data={"photo_url": photo_url, "access_token": page_token},
+    )
     data = r.json()
     if "error" in data:
         return {"error": data["error"].get("message", str(data["error"]))}
     return data  # {post_id: "..."}
 
 
-async def get_post_stats(page_token: str, post_id: str) -> dict | None:
+async def get_post_stats(page_token: str, post_id: str) -> dict[str, Any] | None:
     """Get engagement stats for a Facebook post.
 
     Returns {likes, comments, shares} or None on error.
     """
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.get(
-            f"{GRAPH_API}/{post_id}",
-            params={
-                "access_token": page_token,
-                "fields": "likes.summary(true),comments.summary(true),shares",
-            },
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{GRAPH_API}/{post_id}",
+        params={
+            "access_token": page_token,
+            "fields": "likes.summary(true),comments.summary(true),shares",
+        },
+    )
     data = r.json()
     if "error" in data:
         return None

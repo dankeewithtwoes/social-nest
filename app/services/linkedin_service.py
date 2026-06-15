@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
-
-import httpx
+from typing import Any
 
 from app.config import LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET
+from app.services.http_client import get_http_client
 
 # LinkedIn OAuth 2.0 endpoints
 LI_AUTHORIZE = "https://www.linkedin.com/oauth/v2/authorization"
@@ -35,58 +34,58 @@ def get_oauth_url(state: str = "li_state") -> str:
     )
 
 
-async def exchange_code(code: str) -> dict:
+async def exchange_code(code: str) -> dict[str, Any]:
     """Exchange authorization code for access token."""
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(
-            LI_TOKEN,
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "client_id": LINKEDIN_CLIENT_ID,
-                "client_secret": LINKEDIN_CLIENT_SECRET,
-                "redirect_uri": REDIRECT_URI,
-            },
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
+    client = get_http_client()
+    r = await client.post(
+        LI_TOKEN,
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": LINKEDIN_CLIENT_ID,
+            "client_secret": LINKEDIN_CLIENT_SECRET.get_secret_value(),  # type: ignore[union-attr]
+            "redirect_uri": REDIRECT_URI,
+        },
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
     data = r.json()
     if "error" in data:
         return {"error": data.get("error_description", data.get("error", "unknown"))}
     return data  # {access_token, expires_in, scope, token_type}
 
 
-async def get_user_info(access_token: str) -> dict:
+async def get_user_info(access_token: str) -> dict[str, Any]:
     """Get user profile info via OpenID Connect userinfo endpoint."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.get(
-            LI_USERINFO,
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
+    client = get_http_client()
+    r = await client.get(
+        LI_USERINFO,
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
     data = r.json()
     if r.status_code != 200:
         return {"error": data.get("message", str(data))}
     return data  # {sub, name, given_name, family_name, picture, email, ...}
 
 
-async def get_organizations(access_token: str) -> list[dict]:
+async def get_organizations(access_token: str) -> list[dict[str, Any]]:
     """Get organizations where user is admin (for company page posting).
 
     Uses the organizationalEntityAcls endpoint.
     """
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.get(
-            f"{LI_API}/organizationalEntityAcls",
-            params={
-                "q": "roleAssignee",
-                "role": "ADMINISTRATOR",
-                "projection": "(elements*(organizationalTarget))",
-            },
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "LinkedIn-Version": "202401",
-                "X-Restli-Protocol-Version": "2.0.0",
-            },
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{LI_API}/organizationalEntityAcls",
+        params={
+            "q": "roleAssignee",
+            "role": "ADMINISTRATOR",
+            "projection": "(elements*(organizationalTarget))",
+        },
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "LinkedIn-Version": "202401",
+            "X-Restli-Protocol-Version": "2.0.0",
+        },
+    )
     data = r.json()
     if r.status_code != 200:
         return []
@@ -106,17 +105,17 @@ async def get_organizations(access_token: str) -> list[dict]:
     return [r for r in results if r is not None]
 
 
-async def _get_organization_info(access_token: str, org_id: str) -> Optional[dict]:
+async def _get_organization_info(access_token: str, org_id: str) -> dict[str, Any] | None:
     """Get organization details by ID."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.get(
-            f"{LI_API}/organizations/{org_id}",
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "LinkedIn-Version": "202401",
-                "X-Restli-Protocol-Version": "2.0.0",
-            },
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{LI_API}/organizations/{org_id}",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "LinkedIn-Version": "202401",
+            "X-Restli-Protocol-Version": "2.0.0",
+        },
+    )
     if r.status_code != 200:
         return None
     data = r.json()
@@ -134,7 +133,7 @@ async def publish_text_post(
     access_token: str,
     author_urn: str,
     text: str,
-) -> dict:
+) -> dict[str, Any]:
     """Publish a text-only post to LinkedIn.
 
     author_urn: 'urn:li:person:{id}' or 'urn:li:organization:{id}'
@@ -150,17 +149,17 @@ async def publish_text_post(
         },
         "lifecycleState": "PUBLISHED",
     }
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(
-            f"{LI_API}/posts",
-            json=payload,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "LinkedIn-Version": "202401",
-                "X-Restli-Protocol-Version": "2.0.0",
-                "Content-Type": "application/json",
-            },
-        )
+    client = get_http_client()
+    r = await client.post(
+        f"{LI_API}/posts",
+        json=payload,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "LinkedIn-Version": "202401",
+            "X-Restli-Protocol-Version": "2.0.0",
+            "Content-Type": "application/json",
+        },
+    )
     if r.status_code in (200, 201):
         post_id = r.headers.get("x-restli-id", "")
         return {"id": post_id}
@@ -174,7 +173,7 @@ async def publish_article_post(
     text: str,
     article_url: str,
     article_title: str = "",
-) -> dict:
+) -> dict[str, Any]:
     """Publish a post with an article link to LinkedIn."""
     payload = {
         "author": author_urn,
@@ -193,17 +192,17 @@ async def publish_article_post(
         },
         "lifecycleState": "PUBLISHED",
     }
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(
-            f"{LI_API}/posts",
-            json=payload,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "LinkedIn-Version": "202401",
-                "X-Restli-Protocol-Version": "2.0.0",
-                "Content-Type": "application/json",
-            },
-        )
+    client = get_http_client()
+    r = await client.post(
+        f"{LI_API}/posts",
+        json=payload,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "LinkedIn-Version": "202401",
+            "X-Restli-Protocol-Version": "2.0.0",
+            "Content-Type": "application/json",
+        },
+    )
     if r.status_code in (200, 201):
         post_id = r.headers.get("x-restli-id", "")
         return {"id": post_id}
@@ -216,7 +215,7 @@ async def publish_image_post(
     author_urn: str,
     text: str,
     image_url: str,
-) -> dict:
+) -> dict[str, Any]:
     """Publish a post with an image to LinkedIn.
 
     This uses the image init/upload flow:
@@ -231,17 +230,17 @@ async def publish_image_post(
             "owner": author_urn,
         }
     }
-    async with httpx.AsyncClient(timeout=30) as client:
-        init_r = await client.post(
-            f"{LI_API}/images?action=initializeUpload",
-            json=init_payload,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "LinkedIn-Version": "202401",
-                "X-Restli-Protocol-Version": "2.0.0",
-                "Content-Type": "application/json",
-            },
-        )
+    client = get_http_client()
+    init_r = await client.post(
+        f"{LI_API}/images?action=initializeUpload",
+        json=init_payload,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "LinkedIn-Version": "202401",
+            "X-Restli-Protocol-Version": "2.0.0",
+            "Content-Type": "application/json",
+        },
+    )
     if init_r.status_code not in (200, 201):
         data = init_r.json() if init_r.content else {}
         return {"error": f"Image init failed: {data.get('message', init_r.text[:200])}"}
@@ -253,20 +252,20 @@ async def publish_image_post(
         return {"error": "Failed to get upload URL from LinkedIn"}
 
     # Step 2: Download image
-    async with httpx.AsyncClient(timeout=30) as client:
-        img_r = await client.get(image_url)
-        if img_r.status_code != 200:
-            return {"error": f"Failed to download image: HTTP {img_r.status_code}"}
+    client = get_http_client()
+    img_r = await client.get(image_url, timeout=30)
+    if img_r.status_code != 200:
+        return {"error": f"Failed to download image: HTTP {img_r.status_code}"}
 
-        # Step 3: Upload to LinkedIn
-        up_r = await client.put(
-            upload_url,
-            content=img_r.content,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/octet-stream",
-            },
-        )
+    # Step 3: Upload to LinkedIn
+    up_r = await client.put(
+        upload_url,
+        content=img_r.content,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/octet-stream",
+        },
+    )
     if up_r.status_code not in (200, 201):
         return {"error": f"Image upload failed: HTTP {up_r.status_code}"}
 
@@ -287,17 +286,17 @@ async def publish_image_post(
         },
         "lifecycleState": "PUBLISHED",
     }
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(
-            f"{LI_API}/posts",
-            json=payload,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "LinkedIn-Version": "202401",
-                "X-Restli-Protocol-Version": "2.0.0",
-                "Content-Type": "application/json",
-            },
-        )
+    client = get_http_client()
+    r = await client.post(
+        f"{LI_API}/posts",
+        json=payload,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "LinkedIn-Version": "202401",
+            "X-Restli-Protocol-Version": "2.0.0",
+            "Content-Type": "application/json",
+        },
+    )
     if r.status_code in (200, 201):
         post_id = r.headers.get("x-restli-id", "")
         return {"id": post_id}

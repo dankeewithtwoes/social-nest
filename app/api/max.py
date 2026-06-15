@@ -1,7 +1,7 @@
 """MAX Messenger — connect bot, manage channels, publish."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -21,7 +21,7 @@ class MaxSetTokenRequest(BaseModel):
 
 
 @router.post("/set-token")
-async def max_set_token(req: MaxSetTokenRequest):
+async def max_set_token(req: MaxSetTokenRequest) -> Any:
     """Save MAX bot token and verify it."""
     token = req.token.strip()
     if not token:
@@ -40,7 +40,7 @@ async def max_set_token(req: MaxSetTokenRequest):
 
 
 @router.get("/status")
-async def max_status():
+async def max_status() -> Any:
     """Check MAX bot connection status."""
     acc = store.get_account(Platform.MAX)
     token = store.max_bot_token
@@ -53,7 +53,7 @@ async def max_status():
 
 
 @router.post("/disconnect")
-async def max_disconnect():
+async def max_disconnect() -> Any:
     """Disconnect MAX bot and clear data."""
     store.clear_max_credentials()
     return {"ok": True, "message": "MAX отключён"}
@@ -67,7 +67,7 @@ class MaxAddChannelRequest(BaseModel):
 
 
 @router.post("/add-channel")
-async def max_add_channel(req: MaxAddChannelRequest):
+async def max_add_channel(req: MaxAddChannelRequest) -> Any:
     """Add a channel/chat where the bot has access."""
     token = store.max_bot_token
     if not token:
@@ -91,14 +91,14 @@ async def max_add_channel(req: MaxAddChannelRequest):
 
 
 @router.delete("/channel/{channel_id}")
-async def max_remove_channel(channel_id: str):
+async def max_remove_channel(channel_id: str) -> Any:
     """Remove a saved channel."""
     store.remove_max_channel(channel_id)
     return {"ok": True}
 
 
 @router.get("/channels")
-async def max_list_channels():
+async def max_list_channels() -> Any:
     """Return list of saved MAX channels."""
     return store.max_channels
 
@@ -109,11 +109,11 @@ async def max_list_channels():
 class MaxPublishRequest(BaseModel):
     post_id: str
     channel_id: str
-    photo_url: Optional[str] = None
+    photo_url: str | None = None
 
 
 @router.post("/publish")
-async def max_publish(req: MaxPublishRequest):
+async def max_publish(req: MaxPublishRequest) -> Any:
     """Publish a post to a MAX channel/chat."""
     token = store.max_bot_token
     if not token:
@@ -138,6 +138,6 @@ async def max_publish(req: MaxPublishRequest):
     post.max_channel_id = req.channel_id
     if req.photo_url:
         post.max_photo_url = req.photo_url
-    store.save()
+    await store.save_async()
 
     return {"ok": True, "max_response": result}

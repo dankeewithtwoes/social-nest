@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from app.api import n8n
+from app.config import AppSettings
 from app.store.store import store
 
 
@@ -15,13 +16,16 @@ class N8nApiTests(unittest.TestCase):
         expected = {
             "social_publish": "https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-social-publish-job",
             "newsroom": "https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-newsroom-job",
-            "blog_factory": "https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-blog-factory-job",
+            "blog_factory": "https://curious-gray-n8n.duckdns.org:8443/webhook/social-nest/content-plan",
             "video": "https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-video-job",
         }
 
+        fields = AppSettings.model_fields
         actual = {
-            workflow_id: n8n.N8N_WORKFLOWS[workflow_id]["url"]
-            for workflow_id in expected
+            "social_publish": fields["n8n_social_publish_webhook_url"].default,
+            "newsroom": fields["n8n_newsroom_webhook_url"].default,
+            "blog_factory": fields["n8n_blog_factory_webhook_url"].default,
+            "video": fields["n8n_video_webhook_url"].default,
         }
 
         self.assertEqual(actual, expected)
@@ -116,7 +120,7 @@ class N8nApiTests(unittest.TestCase):
         self.assertEqual(payload["internalEndpoints"]["contentFactory"], "https://social.example/api/internal/content/factory/generate")
         self.assertEqual(payload["internalEndpoints"]["videoScriptPreview"], "https://social.example/api/internal/video/script-preview")
         self.assertTrue(payload["errorHandling"]["enabled"])
-        self.assertEqual(payload["modelHints"]["image"], "black-forest-labs/FLUX.1-schnell")
+        self.assertEqual(payload["modelHints"]["image"], "local-svg-card")
 
     def test_build_launch_payload_marks_strict_free_mode_without_hf_token(self):
         payload = n8n.build_launch_payload(
@@ -133,16 +137,16 @@ class N8nApiTests(unittest.TestCase):
         )
 
         self.assertTrue(payload["freeOnly"])
-        self.assertEqual(payload["aiProvider"], "huggingface-free")
-        self.assertEqual(payload["modelHints"]["text"], "Qwen/Qwen2.5-72B-Instruct")
+        self.assertEqual(payload["aiProvider"], "openrouter-free")
+        self.assertEqual(payload["modelHints"]["text"], n8n.HF_TEXT_MODEL)
         self.assertEqual(payload["modelHints"]["video"], "ffmpeg-title-card")
-        self.assertEqual(payload["schemaVersion"], "hf-script-to-video-v1")
+        self.assertEqual(payload["schemaVersion"], "openrouter-script-to-video-v1")
         self.assertTrue(payload["approval"]["requiredBeforeRun"])
         self.assertFalse(payload["approval"]["approved"])
         self.assertNotIn("hfApiToken", payload)
         self.assertNotIn("hf_api_token", payload)
 
-    def test_unsafe_text_model_is_forced_to_free_hf_model(self):
+    def test_unsafe_text_model_is_forced_to_free_openrouter_model(self):
         self.assertEqual(n8n._safe_hf_generation_model("Qwen/Qwen2.5-72B-Instruct"), n8n.HF_TEXT_MODEL)
         self.assertEqual(n8n._safe_hf_chat_model("Qwen/Qwen2.5-72B-Instruct"), n8n.HF_CHAT_MODEL)
 
@@ -308,19 +312,19 @@ class N8nApiTests(unittest.TestCase):
         self.assertIn("local fallback", n8n._hf_free_status_warning(503))
         self.assertEqual(n8n._hf_free_status_warning(200), "")
 
-    def test_strict_free_only_skips_hf_router_calls_and_uses_quiet_fallback(self):
+    def test_strict_free_only_skips_openrouter_calls_and_uses_quiet_fallback(self):
         async def run_test():
             original_free_only = n8n.HF_FREE_ONLY
-            original_token = store.ai_tokens.get("hf_api_token")
+            original_token = store.ai_tokens.get("openrouter_api_key")
             try:
                 n8n.HF_FREE_ONLY = True
-                store.ai_tokens["hf_api_token"] = "hf_test_token"
+                store.ai_tokens["openrouter_api_key"] = "sk-or-test"
                 text, warnings, provider = await n8n._call_hf_free_text("Write about AI")
                 data, chat_warnings, chat_provider = await n8n._call_hf_chat_json("{}", model=n8n.HF_CHAT_MODEL)
                 image, image_warnings = await n8n._try_generate_hf_content_image("AI image", job_id="job", index=1)
             finally:
                 n8n.HF_FREE_ONLY = original_free_only
-                store.ai_tokens["hf_api_token"] = original_token
+                store.ai_tokens["openrouter_api_key"] = original_token
 
             self.assertIn("Write about AI", text)
             self.assertEqual(warnings, [])
@@ -333,19 +337,19 @@ class N8nApiTests(unittest.TestCase):
 
         asyncio.run(run_test())
 
-    def test_strict_free_only_content_plan_has_no_hf_402_warning(self):
+    def test_strict_free_only_content_plan_has_no_openrouter_warning(self):
         async def run_test():
             original_free_only = n8n.HF_FREE_ONLY
-            original_token = store.ai_tokens.get("hf_api_token")
+            original_token = store.ai_tokens.get("openrouter_api_key")
             try:
                 n8n.HF_FREE_ONLY = True
-                store.ai_tokens["hf_api_token"] = "hf_test_token"
+                store.ai_tokens["openrouter_api_key"] = "sk-or-test"
                 plan, warnings, provider = await n8n._build_hf_first_content_plan(
                     {"topic": "AI для салона красоты", "days": 2}
                 )
             finally:
                 n8n.HF_FREE_ONLY = original_free_only
-                store.ai_tokens["hf_api_token"] = original_token
+                store.ai_tokens["openrouter_api_key"] = original_token
 
             self.assertEqual(len(plan["plan"]), 2)
             self.assertEqual(warnings, [])
@@ -408,7 +412,7 @@ class N8nApiTests(unittest.TestCase):
                     }
                 ],
             }
-            with patch("app.api.n8n._call_hf_chat_json", new=AsyncMock(return_value=(hf_result, [], "huggingface-free"))):
+            with patch("app.api.n8n._call_hf_chat_json", new=AsyncMock(return_value=(hf_result, [], "openrouter-free"))):
                 script, warnings, provider = await n8n._build_hf_video_script_preview(
                     {
                         "topic": "AI для салона красоты",
@@ -420,9 +424,9 @@ class N8nApiTests(unittest.TestCase):
                     }
                 )
 
-            self.assertEqual(provider, "huggingface-free")
+            self.assertEqual(provider, "openrouter-free")
             self.assertEqual(warnings, [])
-            self.assertEqual(script["schemaVersion"], "hf-script-to-video-v1")
+            self.assertEqual(script["schemaVersion"], "openrouter-script-to-video-v1")
             self.assertEqual(script["style"], "documentary")
             self.assertEqual(script["tone"], "спокойный образовательный")
             self.assertEqual(script["references"]["urls"], ["https://example.com/ref"])
@@ -457,7 +461,7 @@ class N8nApiTests(unittest.TestCase):
         self.assertGreater(len(rows[0]["post_text"]), 220)
         self.assertTrue(rows[0]["image_prompt"])
 
-    def test_hf_content_plan_replaces_template_with_ready_posts(self):
+    def test_openrouter_content_plan_replaces_template_with_ready_posts(self):
         async def run_test():
             hf_result = {
                 "posts": [
@@ -473,44 +477,44 @@ class N8nApiTests(unittest.TestCase):
                     }
                 ]
             }
-            with patch("app.api.n8n._call_hf_chat_json", new=AsyncMock(return_value=(hf_result, [], "huggingface-free"))):
+            with patch("app.api.n8n._call_hf_chat_json", new=AsyncMock(return_value=(hf_result, [], "openrouter-free"))):
                 plan, warnings, provider = await n8n._build_hf_first_content_plan(
                     {"topic": "AI для малого бизнеса", "days": 1, "imageStyle": "photoreal"}
                 )
             row = plan["plan"][0]
-            self.assertEqual(provider, "huggingface-free")
+            self.assertEqual(provider, "openrouter-free")
             self.assertFalse(warnings)
-            self.assertEqual(row["text_provider"], "huggingface-free")
+            self.assertEqual(row["text_provider"], "openrouter-free")
             self.assertEqual(row["title"], "AI без хаоса")
             self.assertIn("Возьмите один повторяющийся процесс", row["post_text"])
             self.assertEqual(row["image_prompt"], "photorealistic small business team using AI dashboard")
 
         asyncio.run(run_test())
 
-    def test_hf_content_plan_does_not_repeat_single_hf_post_for_many_days(self):
+    def test_openrouter_content_plan_does_not_repeat_single_post_for_many_days(self):
         async def run_test():
             hf_result = {
                 "posts": [
                     {
-                        "title": "Only HF post",
+                        "title": "Only OpenRouter post",
                         "platform": "telegram",
                         "post_text": "Ready post about AI for dentists",
                         "image_prompt": "dentist using AI planning dashboard",
                     }
                 ]
             }
-            with patch("app.api.n8n._call_hf_chat_json", new=AsyncMock(return_value=(hf_result, [], "huggingface-free"))):
+            with patch("app.api.n8n._call_hf_chat_json", new=AsyncMock(return_value=(hf_result, [], "openrouter-free"))):
                 plan, warnings, provider = await n8n._build_hf_first_content_plan(
                     {"topic": "AI для стоматологии", "days": 3, "imageStyle": "photoreal"}
                 )
 
             rows = plan["plan"]
-            self.assertEqual(provider, "huggingface-free")
+            self.assertEqual(provider, "openrouter-free")
             self.assertEqual(len(rows), 3)
-            self.assertEqual(rows[0]["title"], "Only HF post")
-            self.assertNotEqual(rows[1]["title"], "Only HF post")
+            self.assertEqual(rows[0]["title"], "Only OpenRouter post")
+            self.assertNotEqual(rows[1]["title"], "Only OpenRouter post")
             self.assertIn("AI для стоматологии", rows[1]["post_text"])
-            self.assertIn("HF returned 1 post", warnings[0])
+            self.assertIn("OpenRouter returned 1 post", warnings[0])
 
         asyncio.run(run_test())
 
@@ -519,11 +523,11 @@ class N8nApiTests(unittest.TestCase):
             tmpdir = Path("data") / "n8n_test_images"
             tmpdir.mkdir(parents=True, exist_ok=True)
             original_dir = n8n.N8N_IMAGE_DIR
-            original_token = store.ai_tokens.get("hf_api_token")
+            original_token = store.ai_tokens.get("openrouter_api_key")
             original_free_only = n8n.HF_FREE_ONLY
             try:
                 n8n.N8N_IMAGE_DIR = tmpdir
-                store.ai_tokens["hf_api_token"] = ""
+                store.ai_tokens["openrouter_api_key"] = ""
                 n8n.HF_FREE_ONLY = False
                 plan = n8n._build_local_content_plan(
                     {
@@ -541,55 +545,39 @@ class N8nApiTests(unittest.TestCase):
                 )
             finally:
                 n8n.N8N_IMAGE_DIR = original_dir
-                store.ai_tokens["hf_api_token"] = original_token
+                store.ai_tokens["openrouter_api_key"] = original_token
                 n8n.HF_FREE_ONLY = original_free_only
 
             row = plan["plan"][0]
             self.assertTrue(row["imageUrl"].startswith("/api/v1/n8n/files/image/"))
             self.assertEqual(row["image_provider"], "free-local")
             self.assertTrue((tmpdir / row["image"]["filename"]).exists())
-            self.assertEqual(warnings, ["HF_API_TOKEN is not set; local image fallback used."])
+            self.assertEqual(warnings, ["OPENROUTER_API_KEY is not set; local image fallback used."])
 
         asyncio.run(run_test())
 
-    def test_hf_content_image_uses_short_timeout(self):
-        captured = {}
-
-        class FakeResponse:
-            status_code = 402
-            headers = {}
-            content = b""
-
-            def json(self):
-                return {}
-
-        class FakeClient:
-            async def post(self, *args, **kwargs):
-                captured["timeout"] = kwargs.get("timeout")
-                return FakeResponse()
-
+    def test_openrouter_content_image_does_not_call_legacy_http_provider(self):
         async def run_test():
-            original_token = store.ai_tokens.get("hf_api_token")
+            original_token = store.ai_tokens.get("openrouter_api_key")
             original_free_only = n8n.HF_FREE_ONLY
-            original_timeout = n8n.N8N_REQUEST_TIMEOUT_SEC
             try:
-                store.ai_tokens["hf_api_token"] = "hf-token"
+                store.ai_tokens["openrouter_api_key"] = "sk-or-token"
                 n8n.HF_FREE_ONLY = False
-                n8n.N8N_REQUEST_TIMEOUT_SEC = 45
-                with patch("app.api.n8n.get_http_client", return_value=FakeClient()):
-                    await n8n._try_generate_hf_content_image(
+                with patch("app.api.n8n.get_http_client") as fake_client:
+                    image, warnings = await n8n._try_generate_hf_content_image(
                         "image prompt",
                         job_id="job",
                         index=1,
                     )
+                    fake_client.assert_not_called()
             finally:
-                store.ai_tokens["hf_api_token"] = original_token
+                store.ai_tokens["openrouter_api_key"] = original_token
                 n8n.HF_FREE_ONLY = original_free_only
-                n8n.N8N_REQUEST_TIMEOUT_SEC = original_timeout
+
+            self.assertIsNone(image)
+            self.assertEqual(warnings, ["OpenRouter image binary generation is not available; local image fallback used."])
 
         asyncio.run(run_test())
-
-        self.assertLessEqual(captured["timeout"], 20.0)
 
     def test_content_plan_rows_create_readable_draft_posts(self):
         plan = {
@@ -766,7 +754,7 @@ class N8nApiTests(unittest.TestCase):
             self.assertIsNotNone(result)
             assert result is not None
             self.assertEqual(result["videoUrl"], "/api/v1/ai-studio/files/video/generated.mp4")
-            self.assertEqual(result["model"], "ai-studio-hf-flux-slideshow")
+            self.assertEqual(result["model"], "ai-studio-openrouter-local-slideshow")
             self.assertIn("studioProject", result)
 
         import asyncio

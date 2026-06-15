@@ -1,4 +1,4 @@
-"""n8n Hugging Face workflow launcher and callback endpoints."""
+"""n8n OpenRouter workflow launcher and callback endpoints."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ from app.config import (
     N8N_WEBHOOK_SECRET,
     SITE_API_TOKEN,
 )
+from app.constants.openrouter_models import OPENROUTER_BEST_FREE_MODEL
 from app.models.auth import User
 from app.models.enums import MediaType, NotificationType, Platform
 from app.models.post import MediaItem
@@ -69,7 +70,7 @@ N8N_WORKFLOWS: dict[str, dict[str, Any]] = {
         "title": "Free AI video worker",
         "description": (
             "Генерирует сценарий и бесплатный mp4 локально через backend/ffmpeg, "
-            "без Hugging Face billing."
+            "без отдельного AI billing."
         ),
         "url": N8N_VIDEO_WEBHOOK_URL,
         "type": "video",
@@ -99,22 +100,22 @@ N8N_MODEL_HINTS: dict[str, dict[str, str]] = {
         "status": "social-nest-post-status",
     },
     "video": {
-        "text": "Qwen/Qwen3-4B-Instruct-2507",
-        "video": "ai-studio-hf-flux-slideshow",
+        "text": OPENROUTER_BEST_FREE_MODEL,
+        "video": "ai-studio-openrouter-local-slideshow",
     },
     "newsroom": {
-        "text": "Qwen/Qwen3-4B-Instruct-2507",
+        "text": OPENROUTER_BEST_FREE_MODEL,
         "rss": "backend-rss-collector",
     },
     "blog_factory": {
-        "text": "Qwen/Qwen3-4B-Instruct-2507",
-        "image": "black-forest-labs/FLUX.1-schnell",
+        "text": OPENROUTER_BEST_FREE_MODEL,
+        "image": "local-svg-card",
     },
 }
 
-HF_TEXT_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
-HF_CHAT_MODEL = "Qwen/Qwen3-4B-Instruct-2507:fastest"
-HF_IMAGE_MODEL = "black-forest-labs/FLUX.1-schnell"
+HF_TEXT_MODEL = OPENROUTER_BEST_FREE_MODEL
+HF_CHAT_MODEL = OPENROUTER_BEST_FREE_MODEL
+HF_IMAGE_MODEL = "local-svg-card"
 HF_FREE_TEXT_MODELS = {HF_TEXT_MODEL, HF_CHAT_MODEL}
 HF_FREE_FALLBACK_STATUSES = {402, 429, 503}
 
@@ -513,6 +514,9 @@ def _suppress_hf_free_warning(text: str) -> bool:
         "hugging face free/serverless returned http 402" in normalized
         or "hugging face free/serverless returned http 429" in normalized
         or "hugging face free/serverless returned http 503" in normalized
+        or "openrouter returned http 402" in normalized
+        or "openrouter returned http 429" in normalized
+        or "openrouter returned http 503" in normalized
     )
 
 
@@ -622,6 +626,16 @@ def _safe_hf_chat_model(value: Any) -> str:
 def _safe_hf_generation_model(value: Any) -> str:
     model = _compact_text(value)
     return model if model == HF_TEXT_MODEL else HF_TEXT_MODEL
+
+
+def _safe_openrouter_model_hints(workflow_id: str, hints: dict[str, str] | None) -> dict[str, str]:
+    """Normalize n8n AI model hints to the project-pinned free OpenRouter model."""
+    safe = dict(N8N_MODEL_HINTS.get(workflow_id, {}))
+    safe.update(hints or {})
+    for key in ("text", "chat", "llm", "model"):
+        if key in safe:
+            safe[key] = OPENROUTER_BEST_FREE_MODEL
+    return safe
 
 
 def _wrap_video_text(text: str) -> str:
@@ -858,7 +872,7 @@ async def _build_hf_video_script_preview(payload: dict[str, Any]) -> tuple[dict[
     data, warnings, provider = await _call_hf_chat_json(prompt, model=HF_CHAT_MODEL)
     script = _coerce_video_script_plan(data, payload)
     script["requiresApproval"] = True
-    script["schemaVersion"] = "hf-script-to-video-v1"
+    script["schemaVersion"] = "openrouter-script-to-video-v1"
     return script, warnings, provider
 
 
@@ -1093,45 +1107,19 @@ def _build_hf_content_prompt(payload: dict[str, Any]) -> str:
 
 async def _call_hf_chat_json(prompt: str, model: str = HF_CHAT_MODEL) -> tuple[dict[str, Any] | None, list[str], str]:
     from app.store.store import get_store
-    hf_token = get_store().get_ai_token("hf_api_token")
     if HF_FREE_ONLY:
         return None, [], "free-local"
-    if not hf_token:
-        return None, ["HF_API_TOKEN is not set; local text fallback used."], "free-local"
+    if not get_store().get_ai_token("openrouter_api_key"):
+        return None, ["OPENROUTER_API_KEY is not set; local text fallback used."], "free-local"
     try:
-        response = await get_http_client().post(
-            "https://router.huggingface.co/v1/chat/completions",
-            headers={"Authorization": f"Bearer {hf_token}", "Content-Type": "application/json"},
-            json={
-                "model": model,
-                "temperature": 0.72,
-                "max_tokens": 3600,
-                "messages": [
-                    {"role": "system", "content": "Return strict JSON only. No markdown."},
-                    {"role": "user", "content": prompt},
-                ],
-            },
-            timeout=N8N_REQUEST_TIMEOUT_SEC,
-        )
-        warning = _hf_free_status_warning(response.status_code)
-        if warning:
-            return None, [warning], "free-local"
-        if response.status_code >= 400:
-            return None, [f"Hugging Face text returned HTTP {response.status_code}; local text fallback used."], "free-local"
-        data = response.json()
-        content = ""
-        if isinstance(data, dict):
-            choices = data.get("choices")
-            if isinstance(choices, list) and choices:
-                message = choices[0].get("message") if isinstance(choices[0], dict) else {}
-                if isinstance(message, dict):
-                    content = _compact_text(message.get("content"))
-            content = content or _compact_text(data.get("generated_text"), data.get("text"))  # type: ignore
+        from app.services.ai_service import _call_llm
+
+        content = _compact_text(await _call_llm(prompt))
         if not content:
-            return None, ["HF response did not include text content; local text fallback used."], "free-local"
-        return _jsonish_loads(content), [], "huggingface-free"
+            return None, ["OpenRouter response did not include text content; local text fallback used."], "free-local"
+        return _jsonish_loads(content), [], "openrouter-free"
     except Exception as exc:
-        return None, [f"HF text request failed: {exc}; local text fallback used."], "free-local"
+        return None, [f"OpenRouter text request failed: {exc}; local text fallback used."], "free-local"
 
 
 def _coerce_hf_posts(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1172,13 +1160,13 @@ async def _build_hf_first_content_plan(payload: dict[str, Any]) -> tuple[dict[st
             return plan, warnings, provider
         if provider == "free-local" and HF_FREE_ONLY:
             return plan, [], provider
-        return plan, ["HF did not return usable posts; local text fallback used."], provider
+        return plan, ["OpenRouter did not return usable posts; local text fallback used."], provider
 
     rows = plan.get("plan", [])
     if len(posts) < len(rows):
         warnings = [
             *warnings,
-            f"HF returned {len(posts)} post(s) for {len(rows)} requested day(s); topic-specific local fallback filled the rest.",
+            f"OpenRouter returned {len(posts)} post(s) for {len(rows)} requested day(s); topic-specific local fallback filled the rest.",
         ]
     for index, row in enumerate(rows):
         if index >= len(posts):
@@ -1234,7 +1222,7 @@ def _content_image_prompt(row: dict[str, Any], payload: dict[str, Any] | None = 
 
 
 def _write_local_content_image(row: dict[str, Any], prompt: str, *, job_id: str, index: int) -> dict[str, Any]:
-    """Create a real image file without paid APIs when HF is unavailable."""
+    """Create a real image file without paid APIs when OpenRouter image output is unavailable."""
     title = _pick_text(row.get("title"), "Social Nest")
     rubric = _pick_text(row.get("rubric"), "content")
     platform = _pick_text(row.get("platform"), "social")
@@ -1297,61 +1285,12 @@ def _write_local_content_image(row: dict[str, Any], prompt: str, *, job_id: str,
 
 async def _try_generate_hf_content_image(prompt: str, *, job_id: str, index: int) -> tuple[dict[str, Any] | None, list[str]]:
     from app.store.store import get_store
-    hf_token = get_store().get_ai_token("hf_api_token")
+
     if HF_FREE_ONLY:
         return None, []
-    if not hf_token:
-        return None, ["HF_API_TOKEN is not set; local image fallback used."]
-    try:
-        response = await get_http_client().post(
-            f"https://router.huggingface.co/hf-inference/models/{HF_IMAGE_MODEL}",
-            headers={"Authorization": f"Bearer {hf_token}"},
-            json={
-                "inputs": prompt,
-                "parameters": {"width": 1024, "height": 1024, "num_inference_steps": 4},
-            },
-            timeout=min(float(N8N_REQUEST_TIMEOUT_SEC), 20.0),
-        )
-        warning = _hf_free_status_warning(response.status_code)
-        if warning:
-            return None, [warning]
-        if response.status_code >= 400:
-            return None, [f"Hugging Face image returned HTTP {response.status_code}; local image fallback used."]
-        content_type = response.headers.get("content-type", "")
-        image_bytes: bytes | None = None
-        extension = ".png"
-        if content_type.startswith("image/"):
-            image_bytes = response.content
-            extension = mimetypes.guess_extension(content_type.split(";")[0]) or ".png"
-            if extension == ".jpe":
-                extension = ".jpg"
-        else:
-            try:
-                payload = response.json()
-            except ValueError:
-                payload = {}
-            encoded = ""
-            if isinstance(payload, dict):
-                encoded = _pick_text(payload.get("image"), payload.get("generated_image"), payload.get("b64_json"))
-            if encoded:
-                image_bytes = base64.b64decode(encoded)
-        if not image_bytes:
-            return None, ["HF image response did not contain image bytes; local image fallback used."]
-        safe_job = "".join(ch for ch in (job_id or "n8n") if ch.isalnum() or ch in {"_", "-"})
-        filename = f"{safe_job}_{index}_{uuid.uuid4().hex[:8]}{extension}"
-        filepath = N8N_IMAGE_DIR / filename
-        filepath.write_bytes(image_bytes)
-        return {
-            "url": _public_n8n_image_url(filename),
-            "filename": filename,
-            "model": HF_IMAGE_MODEL,
-            "provider": "huggingface-free",
-            "status": "generated",
-            "prompt": prompt,
-            "sizeBytes": filepath.stat().st_size,
-        }, []
-    except Exception as exc:
-        return None, [f"HF image request failed: {exc}; local image fallback used."]
+    if not get_store().get_ai_token("openrouter_api_key"):
+        return None, ["OPENROUTER_API_KEY is not set; local image fallback used."]
+    return None, ["OpenRouter image binary generation is not available; local image fallback used."]
 
 
 async def _generate_content_plan_image(row: dict[str, Any], payload: dict[str, Any], *, job_id: str, index: int) -> tuple[dict[str, Any], list[str]]:
@@ -1436,7 +1375,6 @@ def _create_content_plan_draft_posts(
             post.fb_photo_url = image_url
             post.li_image_url = image_url
             post.max_photo_url = image_url
-            store.save()
         created_posts.append(
             {
                 "postId": post.id,
@@ -1549,10 +1487,10 @@ async def _try_generate_studio_video(body: dict[str, Any]) -> dict[str, Any] | N
             "userId": body.get("userId"),
             "projectId": body.get("projectId"),
             "destination": payload.get("destination") or body.get("destination") or "cloud",
-            "aiProvider": "huggingface-free",
-            "model": "ai-studio-hf-flux-slideshow",
+            "aiProvider": "openrouter-free",
+            "model": "ai-studio-openrouter-local-slideshow",
             "freeMode": True,
-            "schemaVersion": "hf-script-to-video-v1",
+            "schemaVersion": "openrouter-script-to-video-v1",
             "scriptApproved": bool(payload.get("scriptApproved") or body.get("scriptApproved")),
             "script": _video_script_from_body(body),
             "style": style_data["style"],
@@ -1596,7 +1534,7 @@ def _hf_free_status_warning(status_code: Any) -> str:
     except (TypeError, ValueError):
         return ""
     if status in HF_FREE_FALLBACK_STATUSES:
-        return f"Hugging Face free/serverless returned HTTP {status}; local fallback used."
+        return f"OpenRouter returned HTTP {status}; local fallback used."
     return ""
 
 
@@ -1667,41 +1605,20 @@ def _fallback_text_from_prompt(prompt: str, workflow_id: str = "") -> str:
 
 async def _call_hf_free_text(prompt: str, model: str = HF_TEXT_MODEL) -> tuple[str, list[str], str]:
     from app.store.store import get_store
-    hf_token = get_store().get_ai_token("hf_api_token")
+
     if HF_FREE_ONLY:
         return _fallback_text_from_prompt(prompt), [], "free-local"
-    if not hf_token:
-        return _fallback_text_from_prompt(prompt), ["HF_API_TOKEN is not set; local fallback used."], "free-local"
+    if not get_store().get_ai_token("openrouter_api_key"):
+        return _fallback_text_from_prompt(prompt), ["OPENROUTER_API_KEY is not set; local fallback used."], "free-local"
     try:
-        response = await get_http_client().post(
-            f"https://router.huggingface.co/hf-inference/models/{model}",
-            headers={"Authorization": f"Bearer {hf_token}"},
-            json={
-                "inputs": prompt,
-                "parameters": {
-                    "max_new_tokens": 900,
-                    "temperature": 0.7,
-                    "return_full_text": False,
-                },
-            },
-            timeout=N8N_REQUEST_TIMEOUT_SEC,
-        )
-        warning = _hf_free_status_warning(response.status_code)
-        if warning:
-            return _fallback_text_from_prompt(prompt), [warning], "free-local"
-        response.raise_for_status()
-        data = response.json()
-        if isinstance(data, list) and data and isinstance(data[0], dict):
-            text = _compact_text(data[0].get("generated_text"))
-            if text:
-                return text, [], "huggingface-free"
-        if isinstance(data, dict):
-            text = _compact_text(data.get("generated_text") or data.get("text"))
-            if text:
-                return text, [], "huggingface-free"
-        return _fallback_text_from_prompt(prompt), ["HF response did not include generated text; local fallback used."], "free-local"
-    except httpx.HTTPError as exc:
-        return _fallback_text_from_prompt(prompt), [f"HF request failed: {exc}; local fallback used."], "free-local"
+        from app.services.ai_service import _call_llm
+
+        text = _compact_text(await _call_llm(prompt))
+        if text:
+            return text, [], "openrouter-free"
+        return _fallback_text_from_prompt(prompt), ["OpenRouter response did not include generated text; local fallback used."], "free-local"
+    except Exception as exc:
+        return _fallback_text_from_prompt(prompt), [f"OpenRouter request failed: {exc}; local fallback used."], "free-local"
 
 
 def build_launch_payload(
@@ -1741,7 +1658,7 @@ def build_launch_payload(
             "editorialDrafts": f"{internal_api_base_url}/editorial/drafts",
             "editorNotification": f"{internal_api_base_url}/notifications/editor",
         },
-        "schemaVersion": "hf-script-to-video-v1" if workflow_id == "video" else "hf-saas-n8n-v1",
+        "schemaVersion": "openrouter-script-to-video-v1" if workflow_id == "video" else "openrouter-saas-n8n-v1",
         "approval": {
             "requiredBeforeRun": workflow_id == "video",
             "approved": bool(payload.get("scriptApproved")) if workflow_id == "video" else True,
@@ -1756,8 +1673,8 @@ def build_launch_payload(
         },
         "payload": payload,
         "freeOnly": bool(hf_free_only),
-        "aiProvider": "huggingface-free" if hf_free_only else "huggingface",
-        "modelHints": model_hints or N8N_MODEL_HINTS.get(workflow_id, {}),
+        "aiProvider": "openrouter-free" if hf_free_only else "openrouter",
+        "modelHints": _safe_openrouter_model_hints(workflow_id, model_hints),
         "idempotencyKey": job_id,
     }
     if n8n_secret:
@@ -2037,7 +1954,7 @@ async def internal_n8n_artifact_upload(request: Request) -> dict[str, Any]:
 
 @internal_router.post("/hf/free-text")
 async def internal_hf_free_text(request: Request) -> dict[str, Any]:
-    """Backend-owned HF text call for n8n, with strict free fallback behavior."""
+    """Backend-owned OpenRouter text call for n8n, with strict free fallback behavior."""
     _verify_internal_auth(request)
     body = await request.json()
     job_id = str(body.get("jobId") or "")
@@ -2077,7 +1994,7 @@ async def internal_video_delivery(
     userId: str = Form(...),  # noqa: N803
     projectId: str = Form(...),  # noqa: N803
     destination: str = Form(default="cloud"),
-    aiProvider: str = Form(default="huggingface"),  # noqa: N803
+    aiProvider: str = Form(default="openrouter"),  # noqa: N803
     model: str = Form(default=""),
     video: UploadFile = File(...),
 ) -> dict[str, Any]:
@@ -2133,7 +2050,7 @@ async def internal_video_script_preview(request: Request) -> dict[str, Any]:
         "aiProvider": provider,
         "warnings": warnings,
         "script": script,
-        "schemaVersion": "hf-script-to-video-v1",
+        "schemaVersion": "openrouter-script-to-video-v1",
     }
     _record_event(
         str(body.get("jobId") or ""),
@@ -2228,7 +2145,7 @@ async def internal_free_video_generate(request: Request) -> dict[str, Any]:
         "aiProvider": "free-local",
         "model": "ffmpeg-title-card",
         "freeMode": True,
-        "schemaVersion": "hf-script-to-video-v1",
+        "schemaVersion": "openrouter-script-to-video-v1",
         "scriptApproved": bool(payload.get("scriptApproved") or body.get("scriptApproved")),
         "filename": filename,
         "videoUrl": f"/api/v1/n8n/files/video/{filename}",

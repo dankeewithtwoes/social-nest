@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timedelta
-from typing import Optional
+from datetime import timedelta
+from typing import Any
 
 from app.models.analytics import (
-    AnalyticsFilter,
     AnalyticsSummary,
     DailyStats,
     HeatmapCell,
@@ -20,7 +19,12 @@ from app.store import store
 from app.utils.date_utils import format_date, get_period_range
 
 
-def _get_published_posts_in_period(period: AnalyticsPeriod, platform: Optional[Platform] = None):
+def _get_published_posts_in_period(
+    period: AnalyticsPeriod,
+    platform: Platform | None = None,
+    team_id: str | None = None,
+    project_id: str | None = None,
+) -> Any:
     """Get published posts within the given period, optionally filtered by platform."""
     start, end = get_period_range(period.value)
     result = []
@@ -32,13 +36,22 @@ def _get_published_posts_in_period(period: AnalyticsPeriod, platform: Optional[P
             continue
         if platform and platform not in post.platforms:
             continue
+        if team_id and post.team_id != team_id:
+            continue
+        if project_id and post.project_id != project_id:
+            continue
         result.append(post)
     return result
 
 
-def get_summary(period: AnalyticsPeriod = AnalyticsPeriod.MONTH, platform: Optional[Platform] = None) -> AnalyticsSummary:
+def get_summary(
+    period: AnalyticsPeriod = AnalyticsPeriod.MONTH,
+    platform: Platform | None = None,
+    team_id: str | None = None,
+    project_id: str | None = None,
+) -> AnalyticsSummary:
     """Build analytics summary from real post data."""
-    posts = _get_published_posts_in_period(period, platform)
+    posts = _get_published_posts_in_period(period, platform, team_id, project_id)
 
     total_likes = 0
     total_comments = 0
@@ -79,9 +92,11 @@ def get_summary(period: AnalyticsPeriod = AnalyticsPeriod.MONTH, platform: Optio
 def get_platform_analytics(
     platform: Platform,
     period: AnalyticsPeriod = AnalyticsPeriod.MONTH,
+    team_id: str | None = None,
+    project_id: str | None = None,
 ) -> PlatformAnalytics:
     """Get analytics for a specific platform from real data."""
-    posts = _get_published_posts_in_period(period, platform)
+    posts = _get_published_posts_in_period(period, platform, team_id, project_id)
 
     total_likes = 0
     total_comments = 0
@@ -115,11 +130,13 @@ def get_platform_analytics(
 
 def get_daily_stats(
     period: AnalyticsPeriod = AnalyticsPeriod.MONTH,
-    platform: Optional[Platform] = None,
+    platform: Platform | None = None,
+    team_id: str | None = None,
+    project_id: str | None = None,
 ) -> list[DailyStats]:
     """Aggregate real post analytics by day."""
     start, end = get_period_range(period.value)
-    posts = _get_published_posts_in_period(period, platform)
+    posts = _get_published_posts_in_period(period, platform, team_id, project_id)
 
     # Build daily buckets
     daily: dict[str, DailyStats] = {}
@@ -150,10 +167,12 @@ def get_daily_stats(
 def get_top_posts(
     period: AnalyticsPeriod = AnalyticsPeriod.MONTH,
     limit: int = 10,
-    platform: Optional[Platform] = None,
+    platform: Platform | None = None,
+    team_id: str | None = None,
+    project_id: str | None = None,
 ) -> list[TopPost]:
     """Return top posts by engagement from real data."""
-    posts = _get_published_posts_in_period(period, platform)
+    posts = _get_published_posts_in_period(period, platform, team_id, project_id)
     top: list[TopPost] = []
 
     for post in posts:
@@ -176,7 +195,10 @@ def get_top_posts(
     return top[:limit]
 
 
-def get_best_time_heatmap() -> list[HeatmapCell]:
+def get_best_time_heatmap(
+    team_id: str | None = None,
+    project_id: str | None = None,
+) -> list[HeatmapCell]:
     """Build heatmap from real publishing times and engagement data.
 
     Groups posts by (day_of_week, hour) and averages engagement rate.
@@ -186,6 +208,10 @@ def get_best_time_heatmap() -> list[HeatmapCell]:
 
     for post in store.list_posts():
         if post.status != PostStatus.PUBLISHED:
+            continue
+        if team_id and post.team_id != team_id:
+            continue
+        if project_id and post.project_id != project_id:
             continue
         pub = post.published_at or post.created_at
         dow = pub.weekday()  # 0=Mon
@@ -213,7 +239,7 @@ def get_best_time_heatmap() -> list[HeatmapCell]:
 def get_follower_growth_timeline(
     platform: Platform,
     period: AnalyticsPeriod = AnalyticsPeriod.MONTH,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """Follower growth — not available without platform API integration.
 
     Returns empty list. Can be extended to store follower snapshots.
@@ -221,7 +247,7 @@ def get_follower_growth_timeline(
     return []
 
 
-def _compute_best_times(posts) -> list[TimeSlot]:
+def _compute_best_times(posts: Any) -> list[TimeSlot]:
     """Compute best posting times from real engagement data."""
     bucket: dict[tuple[int, int], list[float]] = defaultdict(list)
 

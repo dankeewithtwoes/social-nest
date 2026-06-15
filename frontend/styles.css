@@ -1,4 +1,4 @@
-/* SocialPost Manager — Styles */
+/* Social Nest — Styles */
 
 [v-cloak] { display: none }
 body { font-family: 'Inter', system-ui, sans-serif; background: #f8fafc }
@@ -11,6 +11,73 @@ body { font-family: 'Inter', system-ui, sans-serif; background: #f8fafc }
 
 textarea { resize: vertical }
 input[type="datetime-local"]::-webkit-calendar-picker-indicator { opacity: .5; cursor: pointer }
+
+.auth-shell {
+  width: 100%;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f8fafc;
+}
+
+.auth-panel {
+  width: min(440px, 100%);
+  padding: 28px;
+  display: grid;
+  gap: 18px;
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.auth-logo {
+  width: 48px;
+  height: 48px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #ea6a3b, #f98b5d);
+  box-shadow: 0 0 28px rgba(234,106,59,.18);
+}
+
+.auth-brand h1 {
+  margin: 0;
+  color: #18261d;
+  font-size: 1.35rem;
+  font-weight: 900;
+}
+
+.auth-brand p {
+  margin: 4px 0 0;
+  color: #64748b;
+  font-size: .86rem;
+  line-height: 1.4;
+}
+
+.team-board-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(220px, 1fr));
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+
+.team-board-column {
+  min-height: 420px;
+  min-width: 220px;
+}
+
+.team-board-item {
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(148, 163, 184, .18);
+  background: rgba(248, 250, 252, .86);
+  margin-bottom: 10px;
+}
 
 /* Transitions */
 .fade-enter-active, .fade-leave-active { transition: opacity .25s ease }
@@ -1073,6 +1140,11 @@ main.flex-1 .flex.flex-wrap.gap-3 {
 }
 
 @media (max-width: 860px) {
+  #app {
+    flex-direction: column;
+    min-width: 0;
+  }
+
   .dashboard-command-metrics {
     grid-template-columns: 1fr;
   }
@@ -1087,27 +1159,151 @@ main.flex-1 .flex.flex-wrap.gap-3 {
 
   .workspace-shortcuts,
   .workspace-actions {
-    overflow-x: auto;
+    overflow-x: visible;
     padding-bottom: 2px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
 
   .workspace-shortcut,
   .workspace-actions .btn {
+    flex: 1 1 148px;
     white-space: nowrap;
   }
 
   .sidebar {
-    margin: 10px;
-    width: 14rem !important;
+    display: flex;
+    flex-direction: row !important;
+    align-items: center;
+    gap: 10px;
+    width: auto !important;
+    min-height: 82px;
+    margin: 8px;
+    padding: 10px;
+    border-radius: 24px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .sidebar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .sidebar::after {
+    display: none;
+  }
+
+  .sidebar > div:first-child {
+    flex: 0 0 auto;
+    min-width: 142px;
+    padding: 0 8px 0 2px !important;
+    border-bottom: 0 !important;
+  }
+
+  .sidebar > div:first-child .w-10 {
+    width: 38px !important;
+    height: 38px !important;
+  }
+
+  .sidebar nav {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 0 !important;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .sidebar nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .sidebar-section {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    margin-top: 0 !important;
+  }
+
+  .sidebar-section-head {
+    display: none;
+  }
+
+  .sidebar-section > div:not(.sidebar-section-head) {
+    display: flex !important;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .sidebar-item {
+    width: auto !important;
+    min-width: max-content;
+    padding: 10px 12px !important;
+    border-radius: 16px !important;
+    transform: none !important;
+  }
+
+  .sidebar-item span.flex-1 {
+    flex: 0 0 auto;
+  }
+
+  .sidebar > div:last-child {
+    display: none;
+  }
+
+  #app > div.flex-1 {
+    min-width: 0;
+    min-height: 0;
   }
 
   header.bg-white {
-    margin: 10px 10px 0 10px;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 0 8px;
+    padding: 12px !important;
+    border-radius: 20px;
+  }
+
+  header.bg-white > div:last-child {
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    overflow-x: visible;
+    padding-bottom: 2px;
+  }
+
+  header.bg-white select {
+    max-width: 156px !important;
+  }
+
+  main.flex-1 {
+    margin: 4px 0 0;
+    padding: 12px !important;
+    border-radius: 0;
+    min-width: 0;
+  }
+
+  .workspace-deck {
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+  }
+
+  .workspace-hero {
+    padding: 16px !important;
+    border-radius: 22px !important;
+  }
+
+  .workspace-stats,
+  .feature-hub-grid {
+    grid-template-columns: 1fr;
   }
 
   .feature-hub-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
   }
 
   .dashboard-board-head {

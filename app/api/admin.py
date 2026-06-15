@@ -6,14 +6,23 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 import app.api.n8n as n8n
 from app.api.auth import get_current_user
+from app.models.admin import AdminAISettingsUpdate
 from app.models.auth import User
 from app.models.enums import PostStatus
+from app.models.errors import ErrorCode
+from app.services.admin_service import (
+    build_admin_ai_settings_payload,
+    build_ai_request_stats,
+    build_error_journal,
+    update_admin_ai_settings,
+)
 from app.services.owner_service import require_project_owner
+from app.services.post_stats_service import build_post_stats
 from app.store.store import store
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -398,6 +407,7 @@ async def get_owner_admin_overview(user: User = CURRENT_USER) -> dict[str, Any]:
     n8n_jobs_by_user = Counter(_n8n_job_user_id(job) for job in n8n_jobs)
     n8n_jobs_by_user.pop("", None)
     active_sessions_by_user = _active_sessions_by_user()
+    post_stats = build_post_stats().model_dump(mode="json")
     recent_errors = [
         event.model_dump()
         for event in sorted(
@@ -427,6 +437,7 @@ async def get_owner_admin_overview(user: User = CURRENT_USER) -> dict[str, Any]:
             "n8n_jobs": len(n8n_jobs),
             "usage_events": len(store.usage_events),
         },
+        "post_stats": post_stats,
         "posts_by_status": dict(posts_by_status),
         "posts_by_platform": dict(posts_by_platform),
         "posts_by_team": dict(posts_by_team),
@@ -459,8 +470,11 @@ async def get_owner_admin_overview(user: User = CURRENT_USER) -> dict[str, Any]:
 
 
 class AITokensResponse(BaseModel):
+    scope: str
     hf_api_token: str
+    hf_api_token_set: bool
     openrouter_api_key: str
+    openrouter_api_key_set: bool
 
 
 class UpdateAITokensRequest(BaseModel):
@@ -476,14 +490,23 @@ def _mask_token(token: str | None) -> str:
     return "****" + token[-4:]
 
 
+def _ai_tokens_payload() -> dict[str, Any]:
+    hf_token = store.get_ai_token("hf_api_token")
+    openrouter_key = store.get_ai_token("openrouter_api_key")
+    return {
+        "scope": "global",
+        "hf_api_token": _mask_token(hf_token),
+        "hf_api_token_set": bool(hf_token),
+        "openrouter_api_key": _mask_token(openrouter_key),
+        "openrouter_api_key_set": bool(openrouter_key),
+    }
+
+
 @router.get("/ai-tokens", response_model=AITokensResponse)
 async def get_ai_tokens(user: User = Depends(get_current_user)) -> Any:
     """Get masked AI API tokens (owner only)."""
     require_project_owner(user)
-    return {
-        "hf_api_token": _mask_token(store.ai_tokens.get("hf_api_token")),
-        "openrouter_api_key": _mask_token(store.ai_tokens.get("openrouter_api_key")),
-    }
+    return _ai_tokens_payload()
 
 
 @router.post("/ai-tokens")
@@ -495,7 +518,41 @@ async def update_ai_tokens(
     require_project_owner(user)
     data = req.model_dump(exclude_none=True)
     for key, value in data.items():
-        if value:
-            store.ai_tokens[key] = value
+        store.ai_tokens[key] = value.strip() or None
     await store.save_async()
-    return {"ok": True}
+    return _ai_tokens_payload()
+
+
+@router.get("/errors")
+async def get_error_journal(
+    code: ErrorCode | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Return recent backend errors for the owner admin panel."""
+    require_project_owner(user)
+    return build_error_journal(code=code, limit=limit)
+
+
+@router.get("/ai-stats")
+async def get_ai_request_stats(user: User = Depends(get_current_user)) -> dict[str, Any]:
+    """Return AI request usage, errors, rate limits, and latest statuses."""
+    require_project_owner(user)
+    return build_ai_request_stats()
+
+
+@router.get("/ai-settings")
+async def get_admin_ai_settings(user: User = Depends(get_current_user)) -> dict[str, Any]:
+    """Return owner-managed AI defaults and server-owned preset templates."""
+    require_project_owner(user)
+    return build_admin_ai_settings_payload()
+
+
+@router.post("/ai-settings")
+async def update_admin_ai_settings_endpoint(
+    req: AdminAISettingsUpdate,
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Update owner-managed default AI settings using validated controls."""
+    require_project_owner(user)
+    return await update_admin_ai_settings(req.default_settings)

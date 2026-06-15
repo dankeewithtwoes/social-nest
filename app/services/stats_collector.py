@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from typing import Any
 
 from app.models.enums import Platform, PostStatus
 from app.models.post import PostAnalytics
@@ -16,17 +17,17 @@ from app.utils.vk_utils import extract_vk_token
 logger = logging.getLogger(__name__)
 
 
-async def _fetch_vk_stats(ext_id: str) -> dict | None:
+async def _fetch_vk_stats(ext_id: str) -> dict[str, Any] | None:
     """Fetch VK wall post stats."""
     from app.config import VK_SERVICE_KEY
-    raw_token = store.vk_token or VK_SERVICE_KEY
+    raw_token = store.vk_token or (VK_SERVICE_KEY.get_secret_value() if VK_SERVICE_KEY else None)
     if not raw_token:
         return None
     token = extract_vk_token(raw_token)
     return await vk_service.get_post_stats(token, ext_id)
 
 
-async def _fetch_twitter_stats(ext_id: str) -> dict | None:
+async def _fetch_twitter_stats(ext_id: str) -> dict[str, Any] | None:
     """Fetch X/Twitter tweet stats."""
     token = store.twitter_access_token
     if not token:
@@ -41,7 +42,7 @@ async def _fetch_twitter_stats(ext_id: str) -> dict | None:
                 store.twitter_refresh_token = refreshed.get(
                     "refresh_token", store.twitter_refresh_token
                 )
-                store.save()
+                await store.save_async()
                 tweet = await twitter_service.get_tweet(refreshed["access_token"], ext_id)
         if not tweet or "error" in tweet:
             return None
@@ -54,7 +55,7 @@ async def _fetch_twitter_stats(ext_id: str) -> dict | None:
     }
 
 
-async def _fetch_facebook_stats(ext_id: str) -> dict | None:
+async def _fetch_facebook_stats(ext_id: str) -> dict[str, Any] | None:
     """Fetch Facebook post stats."""
     # Need to find the page token for this post
     # ext_id format: "pageId_postId"
@@ -71,7 +72,7 @@ async def _fetch_facebook_stats(ext_id: str) -> dict | None:
     return await facebook_service.get_post_stats(page_token, ext_id)
 
 
-async def _fetch_youtube_stats(ext_id: str) -> dict | None:
+async def _fetch_youtube_stats(ext_id: str) -> dict[str, Any] | None:
     """Fetch YouTube video stats."""
     token = store.yt_access_token
     if not token:
@@ -81,7 +82,7 @@ async def _fetch_youtube_stats(ext_id: str) -> dict | None:
         refreshed = await youtube_service.refresh_token(store.yt_refresh_token)
         if "access_token" in refreshed:
             store.yt_access_token = refreshed["access_token"]
-            store.save()
+            await store.save_async()
             stats = await youtube_service.get_video_stats(refreshed["access_token"], ext_id)
     return stats
 
@@ -156,7 +157,7 @@ async def collect_stats_for_post(post_id: str) -> bool:
 
     if updated:
         post.analytics_updated_at = now
-        store.save()
+        await store.save_async()
 
     return updated
 

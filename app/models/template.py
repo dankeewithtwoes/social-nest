@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -11,7 +10,7 @@ from .enums import Platform, TemplateCategory
 class Placeholder(BaseModel):
     key: str
     label: str
-    default_value: Optional[str] = None
+    default_value: str | None = None
     required: bool = True
 
 
@@ -27,7 +26,7 @@ class Template(BaseModel):
     usage_count: int = 0
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
-    preview_image: Optional[str] = None
+    preview_image: str | None = None
 
 
 class CreateTemplateRequest(BaseModel):

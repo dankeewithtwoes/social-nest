@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
 
 from pydantic import BaseModel
 
@@ -11,9 +10,9 @@ from .enums import Platform
 class SocialAccount(BaseModel):
     platform: Platform
     connected: bool = False
-    username: Optional[str] = None
-    avatar_url: Optional[str] = None
-    connected_at: Optional[datetime] = None
+    username: str | None = None
+    avatar_url: str | None = None
+    connected_at: datetime | None = None
     followers_count: int = 0
 
 

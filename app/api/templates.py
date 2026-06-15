@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException
 
 from app.models.enums import Platform, TemplateCategory
 from app.models.template import CreateTemplateRequest, FillTemplateRequest, Template
@@ -14,13 +14,13 @@ router = APIRouter(prefix="/templates", tags=["Templates"])
 
 @router.get("", response_model=list[Template])
 async def list_templates(
-    category: Optional[TemplateCategory] = None,
-    platform: Optional[Platform] = None,
+    category: TemplateCategory | None = None,
+    platform: Platform | None = None,
     system_only: bool = False,
     user_only: bool = False,
     favorites_only: bool = False,
-    search: Optional[str] = None,
-):
+    search: str | None = None,
+) -> Any:
     """List templates with filters."""
     templates = store.list_templates(
         category=category.value if category else None,
@@ -38,7 +38,7 @@ async def list_templates(
 
 
 @router.get("/categories")
-async def list_categories():
+async def list_categories() -> Any:
     """List all template categories with counts."""
     all_templates = store.list_templates()
     counts: dict[str, int] = {}
@@ -52,7 +52,7 @@ async def list_categories():
 
 
 @router.get("/{template_id}", response_model=Template)
-async def get_template(template_id: str):
+async def get_template(template_id: str) -> Any:
     """Get a single template."""
     tmpl = store.get_template(template_id)
     if not tmpl:
@@ -61,7 +61,7 @@ async def get_template(template_id: str):
 
 
 @router.post("", response_model=Template, status_code=201)
-async def create_template(req: CreateTemplateRequest):
+async def create_template(req: CreateTemplateRequest) -> Any:
     """Create a new user template."""
     tmpl = Template(
         id="",
@@ -75,7 +75,7 @@ async def create_template(req: CreateTemplateRequest):
 
 
 @router.patch("/{template_id}", response_model=Template)
-async def update_template(template_id: str, req: CreateTemplateRequest):
+async def update_template(template_id: str, req: CreateTemplateRequest) -> Any:
     """Update a template."""
     tmpl = store.update_template(
         template_id,
@@ -90,15 +90,15 @@ async def update_template(template_id: str, req: CreateTemplateRequest):
     return tmpl
 
 
-@router.delete("/{template_id}", status_code=204)
-async def delete_template(template_id: str):
+@router.delete("/{template_id}", status_code=204, response_model=None)
+async def delete_template(template_id: str) -> None:
     """Delete a user template. System templates cannot be deleted."""
     if not store.delete_template(template_id):
         raise HTTPException(400, "Template not found or is a system template")
 
 
 @router.post("/{template_id}/favorite", response_model=Template)
-async def toggle_favorite(template_id: str):
+async def toggle_favorite(template_id: str) -> Any:
     """Toggle template favorite status."""
     tmpl = store.toggle_favorite(template_id)
     if not tmpl:
@@ -107,7 +107,7 @@ async def toggle_favorite(template_id: str):
 
 
 @router.post("/fill")
-async def fill_template_with_values(req: FillTemplateRequest):
+async def fill_template_with_values(req: FillTemplateRequest) -> Any:
     """Fill a template with placeholder values and return ready content."""
     tmpl = store.get_template(req.template_id)
     if not tmpl:
@@ -126,7 +126,7 @@ async def fill_template_with_values(req: FillTemplateRequest):
 
     # Increment usage count
     tmpl.usage_count += 1
-    store.save()
+    await store.save_async()
 
     return {
         "content": filled,

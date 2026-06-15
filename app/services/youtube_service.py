@@ -5,11 +5,10 @@ Includes automatic token refresh via refresh_token.
 """
 from __future__ import annotations
 
-from typing import Optional
-
-import httpx
+from typing import Any
 
 from app.config import YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET
+from app.services.http_client import get_http_client
 
 YT_API = "https://www.googleapis.com/youtube/v3"
 OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -34,52 +33,52 @@ def get_oauth_url() -> str:
     )
 
 
-async def exchange_code(code: str) -> dict:
+async def exchange_code(code: str) -> dict[str, Any]:
     """Exchange authorization code for access + refresh tokens."""
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(
-            OAUTH_TOKEN_URL,
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": REDIRECT_URI,
-                "client_id": YOUTUBE_CLIENT_ID,
-                "client_secret": YOUTUBE_CLIENT_SECRET,
-            },
-        )
+    client = get_http_client()
+    r = await client.post(
+        OAUTH_TOKEN_URL,
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": REDIRECT_URI,
+            "client_id": YOUTUBE_CLIENT_ID,
+            "client_secret": YOUTUBE_CLIENT_SECRET.get_secret_value(),  # type: ignore[union-attr]
+        },
+    )
     return r.json()
 
 
-async def refresh_token(refresh_tok: str) -> dict:
+async def refresh_token(refresh_tok: str) -> dict[str, Any]:
     """Refresh an expired access token using the refresh token."""
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(
-            OAUTH_TOKEN_URL,
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_tok,
-                "client_id": YOUTUBE_CLIENT_ID,
-                "client_secret": YOUTUBE_CLIENT_SECRET,
-            },
-        )
+    client = get_http_client()
+    r = await client.post(
+        OAUTH_TOKEN_URL,
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_tok,
+            "client_id": YOUTUBE_CLIENT_ID,
+            "client_secret": YOUTUBE_CLIENT_SECRET.get_secret_value(),  # type: ignore[union-attr]
+        },
+    )
     return r.json()
 
 
 async def revoke_token(token: str) -> bool:
     """Revoke an access or refresh token."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.post(OAUTH_REVOKE, params={"token": token})
+    client = get_http_client()
+    r = await client.post(OAUTH_REVOKE, params={"token": token}, timeout=10)
     return r.status_code == 200
 
 
-async def get_channel_info(access_token: str) -> dict:
+async def get_channel_info(access_token: str) -> dict[str, Any]:
     """Get authenticated user's YouTube channel info."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.get(
-            f"{YT_API}/channels",
-            params={"part": "snippet,statistics", "mine": "true"},
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{YT_API}/channels",
+        params={"part": "snippet,statistics", "mine": "true"},
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
     data = r.json()
     if "error" in data:
         return {"error": data["error"].get("message", str(data["error"]))}
@@ -100,10 +99,10 @@ async def upload_video(
     title: str,
     description: str,
     *,
-    tags: Optional[list[str]] = None,
+    tags: list[str] | None = None,
     is_short: bool = False,
-    video_url: Optional[str] = None,
-) -> dict:
+    video_url: str | None = None,
+) -> dict[str, Any]:
     """Insert (create) a video on YouTube.
 
     For a real implementation, this would use the resumable upload protocol.
@@ -114,7 +113,7 @@ async def upload_video(
     if is_short and "#Shorts" not in title:
         title = f"{title} #Shorts"
 
-    body: dict = {
+    body: dict[str, Any] = {
         "snippet": {
             "title": title[:100],
             "description": description[:5000],
@@ -127,53 +126,53 @@ async def upload_video(
         },
     }
 
-    async with httpx.AsyncClient(timeout=30) as client:
-        r = await client.post(
-            f"{YT_API}/videos",
-            params={"part": "snippet,status"},
-            json=body,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json",
-            },
-        )
+    client = get_http_client()
+    r = await client.post(
+        f"{YT_API}/videos",
+        params={"part": "snippet,status"},
+        json=body,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+    )
     data = r.json()
     if "error" in data:
         return {"error": data["error"].get("message", str(data["error"]))}
     return data
 
 
-async def list_videos(access_token: str, max_results: int = 10) -> list[dict]:
+async def list_videos(access_token: str, max_results: int = 10) -> list[dict[str, Any]]:
     """List recent videos from the authenticated channel."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.get(
-            f"{YT_API}/search",
-            params={
-                "part": "snippet",
-                "forMine": "true",
-                "type": "video",
-                "maxResults": max_results,
-                "order": "date",
-            },
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{YT_API}/search",
+        params={
+            "part": "snippet",
+            "forMine": "true",
+            "type": "video",
+            "maxResults": max_results,
+            "order": "date",
+        },
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
     data = r.json()
     if "error" in data:
         return []
     return data.get("items", [])
 
 
-async def get_video_stats(access_token: str, video_id: str) -> dict | None:
+async def get_video_stats(access_token: str, video_id: str) -> dict[str, Any] | None:
     """Get statistics for a YouTube video.
 
     Returns {likes, comments, views} or None on error.
     """
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.get(
-            f"{YT_API}/videos",
-            params={"part": "statistics", "id": video_id},
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{YT_API}/videos",
+        params={"part": "statistics", "id": video_id},
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
     data = r.json()
     items = data.get("items", [])
     if not items:
@@ -187,7 +186,7 @@ async def get_video_stats(access_token: str, video_id: str) -> dict | None:
     }
 
 
-async def get_quota_info(access_token: str) -> dict:
+async def get_quota_info(access_token: str) -> dict[str, Any]:
     """Check approximate quota usage.
 
     YouTube Data API has a daily quota of 10,000 units.

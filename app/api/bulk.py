@@ -4,10 +4,11 @@ from __future__ import annotations
 import csv
 import io
 from datetime import datetime
+from typing import Any
 
-from fastapi import APIRouter, HTTPException, UploadFile, File
+from fastapi import APIRouter, File, HTTPException, UploadFile
 
-from app.models.enums import Platform, PostStatus
+from app.models.enums import Platform
 from app.models.features import BulkImportResult, BulkPostRow
 from app.store.store import store
 
@@ -36,7 +37,7 @@ def _parse_platforms(raw: str) -> list[Platform]:
 
 
 @router.post("/import-csv")
-async def import_csv(file: UploadFile = File(...)):
+async def import_csv(file: UploadFile = File(...)) -> Any:
     """Import posts from a CSV file. Columns: content, platforms, date, time, media_url (optional)."""
     if not file.filename or not file.filename.endswith(".csv"):
         raise HTTPException(400, "Only CSV files are supported")
@@ -79,7 +80,7 @@ async def import_csv(file: UploadFile = File(...)):
 
 
 @router.post("/import-json")
-async def import_json(rows: list[BulkPostRow]):
+async def import_json(rows: list[BulkPostRow]) -> Any:
     """Import posts from a JSON array."""
     created = 0
     errors: list[str] = []
@@ -100,7 +101,7 @@ async def import_json(rows: list[BulkPostRow]):
 
 
 @router.get("/template-csv")
-async def download_csv_template():
+async def download_csv_template() -> Any:
     """Download a sample CSV template for bulk import."""
     csv_content = (
         "content,platforms,date,time,media_url\n"
@@ -112,13 +113,13 @@ async def download_csv_template():
 
 
 @router.get("/preview")
-async def preview_import(file: UploadFile = File(...)):
+async def preview_import(file: UploadFile = File(...)) -> Any:
     """Preview CSV before importing — validate and show what will be created."""
     raw = await file.read()
     text = raw.decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(text))
 
-    preview: list[dict] = []
+    preview: list[dict[str, Any]] = []
     for i, row in enumerate(reader, start=2):
         content = row.get("content", "").strip()
         platforms = _parse_platforms(row.get("platforms", ""))

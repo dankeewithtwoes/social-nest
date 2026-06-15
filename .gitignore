@@ -6,51 +6,53 @@ __pycache__/
 .Python
 *.egg
 *.egg-info/
-dist/
 build/
+dist/
 .eggs/
 
 # Virtual environments
-venv/
 .venv/
+venv/
 env/
-.env/
 
-# Environment variables (SENSITIVE — не коммитить!)
+# Environment and local secrets
 .env
 .env.local
 .env.*.local
+cert.pem
+key.pem
+push_to_github.ps1
 
-# Node
+# Runtime data and generated assets
+data/
+tmp/
+tmp_*
+*.tmp
+generated_ppt_assets/
+
+# Frontend/package-manager caches
 node_modules/
 npm-debug.log*
 
-# IDE / editors
+# Local documents and presentation artifacts
+docs/*
+!docs/deploy/
+!docs/deploy/**
+!docs/n8n/
+!docs/n8n/**
+*.pptx
+*.docx
+*.pdf
+
+# Logs
+*.log
+uvicorn.log
+
+# IDE and OS files
+.claude/
 .vscode/
 .idea/
 *.swp
 *.swo
 .DS_Store
 Thumbs.db
-
-# Temporary files
-tmp_*.png
-*.tmp
-
-# Runtime data (генерируется при запуске)
-data/
-generated_ppt_assets/
-
-# Logs
-*.log
-uvicorn.log
-
-# Claude internal
-.claude/
-
-# Setup scripts (contain secrets)
-push_to_github.ps1
-
-# Certificates (генерируй локально)
-cert.pem
-key.pem

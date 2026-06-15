@@ -8,7 +8,6 @@ import base64
 import hashlib
 import secrets
 import time
-from typing import Optional
 
 # Max age for PKCE entries (10 minutes)
 _PKCE_TTL_SEC = 600
@@ -26,7 +25,7 @@ class PkceStore:
         self._cleanup()
         self._store[state] = (code_verifier, time.monotonic())
 
-    def pop(self, state: str) -> Optional[str]:
+    def pop(self, state: str) -> str | None:
         entry = self._store.pop(state, None)
         if entry is None:
             return None

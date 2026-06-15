@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
+from typing import Any
 
 from app.config import SCHEDULER_INTERVAL_SEC
 from app.models.enums import PostStatus
@@ -33,7 +34,7 @@ async def _auto_refresh_youtube_token() -> None:
         refreshed = await youtube_service.refresh_token(store.yt_refresh_token)
         if "access_token" in refreshed:
             store.yt_access_token = refreshed["access_token"]
-            store.save()
+            await store.save_async()
             logger.info("YouTube token auto-refreshed")
         else:
             logger.warning("YouTube token refresh failed: %s", refreshed.get("error"))
@@ -107,7 +108,7 @@ def stop_scheduler() -> None:
     logger.info("Scheduler stopped")
 
 
-def _post_summary(post) -> dict:
+def _post_summary(post: Any) -> dict[str, Any]:
     """Build a compact post dict for calendar/week views."""
     return {
         "id": post.id,
@@ -117,11 +118,17 @@ def _post_summary(post) -> dict:
     }
 
 
-def get_calendar_data(year: int, month: int) -> dict[str, list[dict]]:
+def get_calendar_data(
+    year: int,
+    month: int,
+    *,
+    team_id: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
     """Get scheduled posts grouped by date for calendar view."""
-    calendar: dict[str, list[dict]] = {}
+    calendar: dict[str, list[dict[str, Any]]] = {}
 
-    for post in store.list_posts(status=PostStatus.SCHEDULED):
+    for post in store.list_posts(status=PostStatus.SCHEDULED, team_id=team_id, project_id=project_id):
         if not post.scheduled_at:
             continue
         if post.scheduled_at.year == year and post.scheduled_at.month == month:
@@ -131,10 +138,16 @@ def get_calendar_data(year: int, month: int) -> dict[str, list[dict]]:
     return calendar
 
 
-def get_week_view(start_date: str) -> dict[str, list[dict]]:
+def get_week_view(
+    start_date: str,
+    *,
+    team_id: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
     """Get scheduled posts for a 7-day period starting from start_date."""
-    from app.utils.date_utils import get_dates_in_range
     from datetime import timedelta
+
+    from app.utils.date_utils import get_dates_in_range
 
     try:
         start = datetime.strptime(start_date, "%Y-%m-%d")
@@ -143,9 +156,9 @@ def get_week_view(start_date: str) -> dict[str, list[dict]]:
     end = start + timedelta(days=6)
     dates = get_dates_in_range(start, end)
 
-    week: dict[str, list[dict]] = {d: [] for d in dates}
+    week: dict[str, list[dict[str, Any]]] = {d: [] for d in dates}
 
-    for post in store.list_posts(status=PostStatus.SCHEDULED):
+    for post in store.list_posts(status=PostStatus.SCHEDULED, team_id=team_id, project_id=project_id):
         if not post.scheduled_at:
             continue
         date_key = post.scheduled_at.strftime("%Y-%m-%d")

@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.models.ai_settings import AIRequestSettings
 from app.store.store import AppStore
 
 # Raw store module (bypassing __init__.py re-export).
@@ -39,6 +40,8 @@ _STORE_CONSUMERS = [
     "app.api.bulk",
     "app.api.calendar",
     "app.api.photo_editor",
+    "app.api.video_editor",
+    "app.api.growth_tools",
     "app.api.notifications",
     "app.api.ab_testing",
     "app.api.canva",
@@ -46,7 +49,22 @@ _STORE_CONSUMERS = [
     "app.api.ai_studio",
     "app.api.ai",
     "app.api.n8n",
+    "app.api.billing",
+    "app.api.jobs",
+    "app.api.dzen",
+    "app.api.rutube",
+    "app.api.ord",
+    "app.api.reels",
     "app.services.post_service",
+    "app.services.quota_service",
+    "app.services.queue_service",
+    "app.services.yookassa_service",
+    "app.services.ord_service",
+    "app.services.reels_service",
+    "app.services.post_stats_service",
+    "app.services.growth_tools_service",
+    "app.services.photo_ai_service",
+    "app.services.video_editor_service",
     "app.services.scheduler_service",
     "app.services.stats_collector",
 ]
@@ -84,6 +102,9 @@ def isolated_store(monkeypatch: pytest.MonkeyPatch) -> AppStore:
     fresh.yt_access_token = ""
     fresh.yt_refresh_token = ""
     fresh.yt_channel_id = ""
+    fresh.dzen_token = ""
+    fresh.dzen_channel = ""
+    fresh.rutube_token = ""
     fresh.canva_token = None
     fresh.canva_user = None
     fresh.canva_state = ""
@@ -98,6 +119,7 @@ def isolated_store(monkeypatch: pytest.MonkeyPatch) -> AppStore:
     fresh.post_comments = {}
     fresh.activity_log = []
     fresh.usage_events = []
+    fresh.error_events = []
     fresh.hashtag_sets = {}
     fresh.generated_images = {}
     fresh.rss_feeds = {}
@@ -105,12 +127,35 @@ def isolated_store(monkeypatch: pytest.MonkeyPatch) -> AppStore:
     fresh.mentions = {}
     fresh.bio_pages = {}
     fresh.watermark_presets = {}
+    fresh.subtitle_presets = {}
+    fresh.video_projects = {}
+    fresh.photo_projects = {}
     fresh.webhooks = {}
     fresh.inbox_messages = {}
     fresh.ab_tests = {}
     fresh.report_configs = {}
     fresh.auto_post_campaigns = {}
-    fresh.ai_tokens = {}
+    fresh.usage_counters = {}
+    fresh.jobs = {}
+    fresh.billing_payments = {}
+    fresh.ord_creatives = {}
+    fresh.media_library = []
+    fresh.ai_tokens = {
+        "hf_api_token": None,
+        "openrouter_api_key": None,
+    }
+    fresh.brand_voice_profile = {}
+    fresh.ai_default_settings = AIRequestSettings()
+
+    def fake_save() -> None:
+        return None
+
+    async def fake_save_async() -> None:
+        return None
+
+    fresh.save = fake_save  # type: ignore[method-assign]
+    fresh.save_async = fake_save_async  # type: ignore[method-assign]
+    fresh._init_accounts()
 
     # Force debug mode so TestClient accepts cookies over HTTP.
     from app.config import AppSettings
@@ -119,6 +164,7 @@ def isolated_store(monkeypatch: pytest.MonkeyPatch) -> AppStore:
     monkeypatch.setattr("app.config.settings", _test_settings)
     monkeypatch.setattr("app.main.settings", _test_settings)
     monkeypatch.setattr("app.api.auth.settings", _test_settings)
+    monkeypatch.setattr("app.services.post_service.settings", _test_settings)
 
     # Override the global store in the raw module.
     monkeypatch.setattr(_store_module, "store", fresh)
@@ -129,4 +175,4 @@ def isolated_store(monkeypatch: pytest.MonkeyPatch) -> AppStore:
         if mod is not None and hasattr(mod, "store"):
             monkeypatch.setattr(mod, "store", fresh)
 
-    return fresh  # type: ignore[return-value]
+    return fresh

@@ -16,9 +16,11 @@ from typing import Any
 from app.config import DATA_DIR
 from app.constants.system_templates import SYSTEM_TEMPLATES
 from app.models.account import AccountSettings, SocialAccount
+from app.models.ai_settings import AIRequestSettings
 from app.models.auth import Session, User
 from app.models.canva import CanvaDesign, CanvaToken, CanvaUserProfile
 from app.models.enums import Platform, PostStatus
+from app.models.errors import ErrorEvent
 from app.models.features import (
     ABTest,
     ActivityLog,
@@ -29,20 +31,24 @@ from app.models.features import (
     InboxMessage,
     Mention,
     MonitorKeyword,
+    PhotoProject,
     PostComment,
     Project,
     Proposal,
     ReportConfig,
     RSSFeed,
+    SubtitlePreset,
     Team,
     TeamInvite,
     TeamMember,
     TeamMembership,
     TeamRole,
     UsageEvent,
+    VideoProject,
     WatermarkPreset,
     Webhook,
 )
+from app.models.ord import OrdCreative
 from app.models.post import MediaItem, Post
 from app.models.template import Template
 
@@ -66,6 +72,33 @@ def _to_json(obj: Any) -> Any:
     if isinstance(obj, list):
         return [_to_json(i) for i in obj]
     return obj
+
+
+def _usage_key(team_id: str, metric: str, period: str) -> str:
+    """Encode a usage counter key for JSON persistence."""
+    return f"{team_id}:{metric}:{period}"
+
+
+def _encode_usage_counters(counters: dict[Any, int]) -> dict[str, int]:
+    """Convert tuple or string usage-counter keys into JSON-safe strings."""
+    encoded: dict[str, int] = {}
+    for key, value in counters.items():
+        if isinstance(key, tuple) and len(key) == 3:
+            encoded[_usage_key(str(key[0]), str(key[1]), str(key[2]))] = int(value)
+        elif isinstance(key, tuple) and len(key) == 2:
+            encoded[_usage_key(str(key[0]), str(key[1]), datetime.now().strftime("%Y-%m"))] = int(value)
+        else:
+            encoded[str(key)] = int(value)
+    return encoded
+
+
+def _decode_usage_counters(raw: dict[str, Any]) -> dict[str, int]:
+    """Load usage counters from a JSON object."""
+    result: dict[str, int] = {}
+    for key, value in raw.items():
+        with contextlib.suppress(TypeError, ValueError):
+            result[str(key)] = int(value)
+    return result
 
 
 class AppStore:
@@ -94,6 +127,9 @@ class AppStore:
         self.yt_access_token: str = ""
         self.yt_refresh_token: str = ""
         self.yt_channel_id: str = ""
+        self.dzen_token: str = ""
+        self.dzen_channel: str = ""
+        self.rutube_token: str = ""
         self.canva_token: CanvaToken | None = None
         self.canva_user: CanvaUserProfile | None = None
         self.canva_state: str = ""  # CSRF state for OAuth
@@ -110,6 +146,7 @@ class AppStore:
         self.post_comments: dict[str, PostComment] = {}  # comment_id -> comment
         self.activity_log: list[ActivityLog] = []
         self.usage_events: list[UsageEvent] = []
+        self.error_events: list[ErrorEvent] = []
         self.hashtag_sets: dict[str, HashtagSet] = {}
         self.generated_images: dict[str, GeneratedImage] = {}
         self.rss_feeds: dict[str, RSSFeed] = {}
@@ -117,12 +154,22 @@ class AppStore:
         self.mentions: dict[str, Mention] = {}
         self.bio_pages: dict[str, BioPage] = {}
         self.watermark_presets: dict[str, WatermarkPreset] = {}
+        self.subtitle_presets: dict[str, SubtitlePreset] = {}
+        self.video_projects: dict[str, VideoProject] = {}
+        self.photo_projects: dict[str, PhotoProject] = {}
         self.webhooks: dict[str, Webhook] = {}
         self.inbox_messages: dict[str, InboxMessage] = {}
         self.ab_tests: dict[str, ABTest] = {}
         self.report_configs: dict[str, ReportConfig] = {}
         self.auto_post_campaigns: dict[str, AutoPostCampaign] = {}
+        self.usage_counters: dict[Any, int] = {}
+        self.jobs: dict[str, dict[str, Any]] = {}
+        self.billing_payments: dict[str, dict[str, Any]] = {}
+        self.ord_creatives: dict[str, OrdCreative] = {}
+        self.media_library: list[dict[str, Any]] = []
         self.ai_tokens: dict[str, str | None] = {}
+        self.brand_voice_profile: dict[str, Any] = {}
+        self.ai_default_settings: AIRequestSettings = AIRequestSettings()
 
         self._init_accounts()
         self._init_system_templates()
@@ -137,7 +184,7 @@ class AppStore:
 
     def get_ai_token(self, key: str) -> str | None:
         """Return a runtime AI token if set, otherwise fall back to env config."""
-        if key in self.ai_tokens and self.ai_tokens[key] is not None:
+        if key in self.ai_tokens:
             return self.ai_tokens[key]
         from app.config import settings
         mapping = {
@@ -196,6 +243,9 @@ class AppStore:
             self.yt_access_token = raw.get("yt_access_token", "")
             self.yt_refresh_token = raw.get("yt_refresh_token", "")
             self.yt_channel_id = raw.get("yt_channel_id", "")
+            self.dzen_token = raw.get("dzen_token", "")
+            self.dzen_channel = raw.get("dzen_channel", "")
+            self.rutube_token = raw.get("rutube_token", "")
             if raw.get("canva_token"):
                 try:
                     self.canva_token = CanvaToken.model_validate(raw["canva_token"])
@@ -231,12 +281,16 @@ class AppStore:
                 ("mentions", Mention, self.mentions),
                 ("bio_pages", BioPage, self.bio_pages),
                 ("watermark_presets", WatermarkPreset, self.watermark_presets),
+                ("subtitle_presets", SubtitlePreset, self.subtitle_presets),
+                ("video_projects", VideoProject, self.video_projects),
+                ("photo_projects", PhotoProject, self.photo_projects),
                 ("webhooks", Webhook, self.webhooks),
                 ("inbox_messages", InboxMessage, self.inbox_messages),
                 ("ab_tests", ABTest, self.ab_tests),
                 ("report_configs", ReportConfig, self.report_configs),
                 ("post_comments", PostComment, self.post_comments),
                 ("auto_post_campaigns", AutoPostCampaign, self.auto_post_campaigns),
+                ("ord_creatives", OrdCreative, self.ord_creatives),
             ]
             for key, model_cls, target_dict in _feature_loaders:
                 for item_id, data in raw.get(key, {}).items():
@@ -250,7 +304,20 @@ class AppStore:
             for data in raw.get("usage_events", []):
                 with contextlib.suppress(Exception):
                     self.usage_events.append(UsageEvent.model_validate(data))
+            for data in raw.get("error_events", []):
+                with contextlib.suppress(Exception):
+                    self.error_events.append(ErrorEvent.model_validate(data))
+            self.usage_counters = _decode_usage_counters(raw.get("usage_counters", {}))
+            self.jobs = raw.get("jobs", {})
+            self.billing_payments = raw.get("billing_payments", {})
+            self.media_library = raw.get("media_library", [])
             self.ai_tokens = raw.get("ai_tokens", {})
+            self.brand_voice_profile = raw.get("brand_voice_profile", {})
+            if raw.get("ai_default_settings"):
+                with contextlib.suppress(Exception):
+                    self.ai_default_settings = AIRequestSettings.model_validate(
+                        raw["ai_default_settings"]
+                    )
         except Exception as e:
             logger.error("Failed to load store from %s: %s", _STORE_FILE, e)
 
@@ -291,6 +358,9 @@ class AppStore:
             "yt_access_token":    self.yt_access_token,
             "yt_refresh_token":   self.yt_refresh_token,
             "yt_channel_id":      self.yt_channel_id,
+            "dzen_token":         self.dzen_token,
+            "dzen_channel":       self.dzen_channel,
+            "rutube_token":       self.rutube_token,
             "canva_token":  _to_json(self.canva_token) if self.canva_token else None,
             "canva_user":   _to_json(self.canva_user) if self.canva_user else None,
             "users":          {k: _to_json(v) for k, v in self.users.items()},
@@ -305,6 +375,7 @@ class AppStore:
             "post_comments":     {k: _to_json(v) for k, v in self.post_comments.items()},
             "activity_log":      [_to_json(a) for a in self.activity_log[-200:]],
             "usage_events":      [_to_json(e) for e in self.usage_events[-1000:]],
+            "error_events":      [_to_json(e) for e in self.error_events[-500:]],
             "hashtag_sets":      {k: _to_json(v) for k, v in self.hashtag_sets.items()},
             "generated_images":  {k: _to_json(v) for k, v in self.generated_images.items()},
             "rss_feeds":         {k: _to_json(v) for k, v in self.rss_feeds.items()},
@@ -312,12 +383,22 @@ class AppStore:
             "mentions":          {k: _to_json(v) for k, v in self.mentions.items()},
             "bio_pages":         {k: _to_json(v) for k, v in self.bio_pages.items()},
             "watermark_presets": {k: _to_json(v) for k, v in self.watermark_presets.items()},
+            "subtitle_presets":  {k: _to_json(v) for k, v in self.subtitle_presets.items()},
+            "video_projects":    {k: _to_json(v) for k, v in self.video_projects.items()},
+            "photo_projects":    {k: _to_json(v) for k, v in self.photo_projects.items()},
             "webhooks":          {k: _to_json(v) for k, v in self.webhooks.items()},
             "inbox_messages":    {k: _to_json(v) for k, v in self.inbox_messages.items()},
             "ab_tests":          {k: _to_json(v) for k, v in self.ab_tests.items()},
             "report_configs":    {k: _to_json(v) for k, v in self.report_configs.items()},
             "auto_post_campaigns": {k: _to_json(v) for k, v in self.auto_post_campaigns.items()},
+            "ord_creatives":     {k: _to_json(v) for k, v in self.ord_creatives.items()},
+            "usage_counters":    _encode_usage_counters(self.usage_counters),
+            "jobs":              _to_json(self.jobs),
+            "billing_payments":  _to_json(self.billing_payments),
+            "media_library":     _to_json(self.media_library[-500:]),
             "ai_tokens": self.ai_tokens,
+            "brand_voice_profile": self.brand_voice_profile,
+            "ai_default_settings": _to_json(self.ai_default_settings),
         }
         tmp = _STORE_FILE.with_suffix(".tmp")
         tmp.write_text(
@@ -371,6 +452,11 @@ class AppStore:
         yt_title: str | None = None,
         yt_description: str | None = None,
         yt_tags: str | None = None,
+        rutube_video_url: str | None = None,
+        is_ad: bool = False,
+        erid: str | None = None,
+        ad_advertiser_name: str | None = None,
+        ad_advertiser_inn: str | None = None,
         team_id: str | None = None,
         project_id: str | None = None,
         created_by_user_id: str | None = None,
@@ -418,6 +504,11 @@ class AppStore:
             yt_title=yt_title,
             yt_description=yt_description,
             yt_tags=yt_tags,
+            rutube_video_url=rutube_video_url,
+            is_ad=is_ad,
+            erid=erid,
+            ad_advertiser_name=ad_advertiser_name,
+            ad_advertiser_inn=ad_advertiser_inn,
             team_id=team_id,
             project_id=project_id,
             created_by_user_id=created_by_user_id,
@@ -822,6 +913,28 @@ class AppStore:
         self.yt_channel_id = ""
         acc = self.disconnect_account(Platform.YOUTUBE, _skip_save=True)
         return acc
+
+    def set_dzen_credentials(self, token: str, channel: str = "Dzen Channel") -> SocialAccount:
+        """Set Dzen token and connect the account."""
+        self.dzen_token = token
+        self.dzen_channel = channel or "Dzen Channel"
+        return self.connect_account(Platform.DZEN, self.dzen_channel, _skip_save=True)
+
+    def clear_dzen_credentials(self) -> SocialAccount:
+        """Clear Dzen credentials and disconnect."""
+        self.dzen_token = ""
+        self.dzen_channel = ""
+        return self.disconnect_account(Platform.DZEN, _skip_save=True)
+
+    def set_rutube_credentials(self, token: str, username: str = "RuTube") -> SocialAccount:
+        """Set RuTube token and connect the account."""
+        self.rutube_token = token
+        return self.connect_account(Platform.RUTUBE, username or "RuTube", _skip_save=True)
+
+    def clear_rutube_credentials(self) -> SocialAccount:
+        """Clear RuTube credentials and disconnect."""
+        self.rutube_token = ""
+        return self.disconnect_account(Platform.RUTUBE, _skip_save=True)
 
     # ── Canva ──────────────────────────────────────────────────────
 

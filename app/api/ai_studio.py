@@ -1,14 +1,15 @@
 """AI Studio API — multi-modal AI content creation endpoints.
 
 Provides endpoints for:
-- Text generation (Qwen)
-- Image generation (FLUX)
+- Text generation (OpenRouter)
+- Image generation (HF FLUX with local fallback)
 - Voice/TTS (MMS-TTS)
 - Music generation (MusicGen)
 - Sound effects (MusicGen)
-- Avatar generation (FLUX)
+- Avatar generation (HF FLUX with local fallback)
 - Video pipeline (orchestrates all of above)
 """
+
 from __future__ import annotations
 
 import logging
@@ -45,16 +46,17 @@ STUDIO_DIR = BASE_DIR / "data" / "ai_studio"
 
 # ── Individual AI endpoints ───────────────────────────────────
 
+
 @router.post("/text")
 async def api_generate_text(req: StudioTextRequest) -> Any:
-    """Generate text/script with Qwen."""
+    """Generate text/script with OpenRouter."""
     asset = await studio.generate_text(req)
     return {"asset": asset.model_dump()}
 
 
 @router.post("/image")
 async def api_generate_image(req: StudioImageRequest) -> Any:
-    """Generate image with FLUX."""
+    """Generate image with HF FLUX or local fallback."""
     asset = await studio.generate_image(req)
     return {"asset": asset.model_dump()}
 
@@ -88,6 +90,7 @@ async def api_generate_avatar(req: StudioAvatarRequest) -> Any:
 
 
 # ── Video Pipeline ────────────────────────────────────────────
+
 
 @router.post("/video")
 async def api_create_video(req: StudioVideoRequest) -> Any:
@@ -158,6 +161,7 @@ async def api_delete_video_project(project_id: str) -> Any:
 
 # ── File serving ──────────────────────────────────────────────
 
+
 @router.get("/files/{subdir}/{filename}")
 async def serve_studio_file(subdir: str, filename: str) -> Any:
     """Serve generated studio files (images, audio, video, avatars)."""
@@ -190,28 +194,30 @@ async def serve_studio_file(subdir: str, filename: str) -> Any:
 
 # ── Status / capabilities ────────────────────────────────────
 
+
 @router.get("/capabilities")
 async def api_capabilities() -> Any:
     """Return available AI Studio capabilities."""
-    from app.config import AI_MOCK, GEMINI_API_KEY, GROQ_API_KEY
+    from app.config import AI_MOCK
     from app.store.store import get_store
-    has_llm = bool(GROQ_API_KEY) or bool(GEMINI_API_KEY) or AI_MOCK
-    has_image = bool(get_store().get_ai_token("hf_api_token")) or AI_MOCK
+
+    has_llm = bool(get_store().get_ai_token("openrouter_api_key")) or AI_MOCK
+    has_image = True
     return {
         "capabilities": [
             {
                 "id": "text",
                 "name": "Текст / Сценарий",
                 "description": "Генерация текста, сценариев и подписей с AI",
-                "model": "Llama 3.3 / Gemini",
+                "model": "OpenRouter free models",
                 "icon": "file-text",
                 "available": has_llm,
             },
             {
                 "id": "image",
                 "name": "Изображения",
-                "description": "Генерация изображений с FLUX.1",
-                "model": "FLUX.1-schnell",
+                "description": "HF FLUX image generation with local fallback",
+                "model": "HF FLUX.1-schnell + local fallback",
                 "icon": "image",
                 "available": has_image,
             },
@@ -243,7 +249,7 @@ async def api_capabilities() -> Any:
                 "id": "avatar",
                 "name": "AI Аватар",
                 "description": "Генерация портретов и аватаров",
-                "model": "FLUX.1-schnell",
+                "model": "HF FLUX.1-schnell + local fallback",
                 "icon": "user-circle",
                 "available": has_image,
             },

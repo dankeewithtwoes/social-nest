@@ -1,8 +1,9 @@
 """LinkedIn OAuth 2.0 flow, organizations, and publishing API."""
 from __future__ import annotations
 
+import contextlib
 import logging
-from typing import Optional
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -21,7 +22,7 @@ router = APIRouter(prefix="/linkedin", tags=["LinkedIn"])
 
 
 @router.get("/auth")
-async def li_auth():
+async def li_auth() -> Any:
     """Return LinkedIn OAuth 2.0 authorization URL."""
     if not LINKEDIN_CLIENT_ID:
         raise HTTPException(400, "LINKEDIN_CLIENT_ID не указан в .env")
@@ -34,7 +35,7 @@ class LiCodeRequest(BaseModel):
 
 
 @router.post("/exchange-code")
-async def li_exchange_code(req: LiCodeRequest):
+async def li_exchange_code(req: LiCodeRequest) -> Any:
     """Exchange authorization code for access token."""
     if not LINKEDIN_CLIENT_ID or not LINKEDIN_CLIENT_SECRET:
         raise HTTPException(400, "LINKEDIN_CLIENT_ID и LINKEDIN_CLIENT_SECRET должны быть указаны в .env")
@@ -62,6 +63,7 @@ async def li_exchange_code(req: LiCodeRequest):
     orgs = await linkedin_service.get_organizations(access_token)
 
     store.set_li_credentials(access_token, li_person_id, username, avatar, orgs)
+    await store.save_async()
     return {
         "ok": True,
         "username": username,
@@ -74,7 +76,7 @@ class LiSetTokenRequest(BaseModel):
 
 
 @router.post("/set-token")
-async def li_set_token(req: LiSetTokenRequest):
+async def li_set_token(req: LiSetTokenRequest) -> Any:
     """Manually set a LinkedIn access token."""
     token = req.token.strip()
     if not token:
@@ -91,6 +93,7 @@ async def li_set_token(req: LiSetTokenRequest):
     orgs = await linkedin_service.get_organizations(token)
 
     store.set_li_credentials(token, li_person_id, username, avatar, orgs)
+    await store.save_async()
     return {
         "ok": True,
         "username": username,
@@ -102,7 +105,7 @@ async def li_set_token(req: LiSetTokenRequest):
 
 
 @router.get("/status")
-async def li_status():
+async def li_status() -> Any:
     """Check LinkedIn connection status."""
     acc = store.get_account(Platform.LINKEDIN)
     token = store.li_access_token
@@ -116,18 +119,17 @@ async def li_status():
         "organizations": store.li_organizations,
     }
     if token:
-        try:
+        with contextlib.suppress(Exception):
             info = await linkedin_service.get_user_info(token)
             result["token_valid"] = "error" not in info
-        except Exception:
-            pass
     return result
 
 
 @router.post("/disconnect")
-async def li_disconnect():
+async def li_disconnect() -> Any:
     """Disconnect LinkedIn account and clear stored data."""
     store.clear_li_credentials()
+    await store.save_async()
     return {"ok": True, "message": "LinkedIn отключён"}
 
 
@@ -135,7 +137,7 @@ async def li_disconnect():
 
 
 @router.get("/organizations")
-async def li_list_organizations():
+async def li_list_organizations() -> Any:
     """Return list of LinkedIn organizations the user manages."""
     if not store.li_access_token:
         raise HTTPException(401, "LinkedIn аккаунт не подключён")
@@ -145,7 +147,7 @@ async def li_list_organizations():
             {"id": o["id"], "name": o["name"], "logo": o.get("logo")}
             for o in orgs
         ]
-        store.save()
+        await store.save_async()
     return [{"id": o["id"], "name": o["name"]} for o in store.li_organizations]
 
 
@@ -155,14 +157,14 @@ async def li_list_organizations():
 class LiPublishRequest(BaseModel):
     post_id: str
     post_type: LIPostType = LIPostType.TEXT
-    organization_id: Optional[str] = None
-    image_url: Optional[str] = None
-    article_url: Optional[str] = None
-    article_title: Optional[str] = None
+    organization_id: str | None = None
+    image_url: str | None = None
+    article_url: str | None = None
+    article_title: str | None = None
 
 
 @router.post("/publish")
-async def li_publish(req: LiPublishRequest):
+async def li_publish(req: LiPublishRequest) -> Any:
     """Publish a post to LinkedIn (personal or organization page)."""
     if not store.li_access_token:
         raise HTTPException(401, "LinkedIn не подключён")
@@ -215,6 +217,6 @@ async def li_publish(req: LiPublishRequest):
     if req.article_url:
         post.li_article_url = req.article_url
         post.li_article_title = req.article_title
-    store.save()
+    await store.save_async()
 
     return {"ok": True, "li_response": result}

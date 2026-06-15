@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
@@ -37,7 +38,7 @@ def _coerce_goal(value: str) -> PostGoal:
 
 
 @router.get("/campaigns")
-async def list_campaigns():
+async def list_campaigns() -> Any:
     campaigns = sorted(
         store.auto_post_campaigns.values(),
         key=lambda campaign: campaign.created_at,
@@ -47,7 +48,7 @@ async def list_campaigns():
 
 
 @router.post("/campaigns")
-async def create_campaign(req: CreateAutoPostCampaignRequest):
+async def create_campaign(req: CreateAutoPostCampaignRequest) -> Any:
     campaign = AutoPostCampaign(
         id=_new_id(),
         name=req.name,
@@ -61,12 +62,12 @@ async def create_campaign(req: CreateAutoPostCampaignRequest):
         require_approval=req.require_approval,
     )
     store.auto_post_campaigns[campaign.id] = campaign
-    store.save()
+    await store.save_async()
     return campaign.model_dump()
 
 
 @router.patch("/campaigns/{campaign_id}")
-async def update_campaign(campaign_id: str, req: UpdateAutoPostCampaignRequest):
+async def update_campaign(campaign_id: str, req: UpdateAutoPostCampaignRequest) -> Any:
     campaign = store.auto_post_campaigns.get(campaign_id)
     if not campaign:
         raise HTTPException(404, "Campaign not found")
@@ -74,21 +75,21 @@ async def update_campaign(campaign_id: str, req: UpdateAutoPostCampaignRequest):
     for key, value in req.model_dump(exclude_none=True).items():
         setattr(campaign, key, value)
 
-    store.save()
+    await store.save_async()
     return campaign.model_dump()
 
 
 @router.delete("/campaigns/{campaign_id}")
-async def delete_campaign(campaign_id: str):
+async def delete_campaign(campaign_id: str) -> Any:
     if campaign_id not in store.auto_post_campaigns:
         raise HTTPException(404, "Campaign not found")
     store.auto_post_campaigns.pop(campaign_id)
-    store.save()
+    await store.save_async()
     return {"ok": True}
 
 
 @router.post("/campaigns/{campaign_id}/run")
-async def run_campaign(campaign_id: str):
+async def run_campaign(campaign_id: str) -> Any:
     campaign = store.auto_post_campaigns.get(campaign_id)
     if not campaign:
         raise HTTPException(404, "Campaign not found")
@@ -134,14 +135,14 @@ async def run_campaign(campaign_id: str):
 
         if campaign.auto_publish and not campaign.require_approval:
             store.publish_post(post.id)
-            post = store.get_post(post.id)
+            post = store.get_post(post.id)  # type: ignore[assignment]
 
         if post:
             created_posts.append(post.model_dump())
 
     campaign.last_run_at = datetime.now()
     campaign.posts_created += len(created_posts)
-    store.save()
+    await store.save_async()
 
     return {
         "ok": True,
@@ -158,7 +159,7 @@ async def run_campaign(campaign_id: str):
 
 
 @router.get("/overview")
-async def autopilot_overview():
+async def autopilot_overview() -> Any:
     campaigns = list(store.auto_post_campaigns.values())
     active = [campaign for campaign in campaigns if campaign.active]
     approval_queue = len([post for post in store.posts.values() if post.ai_generated and post.status.value == "draft"])

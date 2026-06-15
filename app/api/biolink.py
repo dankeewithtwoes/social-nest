@@ -1,14 +1,19 @@
 """Bio Link (Linktree) — mini landing page builder."""
 from __future__ import annotations
 
+import html
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
 from app.models.features import (
-    BioBlock, BioBlockType, BioPage, CreateBioPageRequest, UpdateBioPageRequest,
+    BioBlock,
+    BioBlockType,
+    BioPage,
+    CreateBioPageRequest,
+    UpdateBioPageRequest,
 )
 from app.store.store import store
 
@@ -16,13 +21,13 @@ router = APIRouter(prefix="/biolink", tags=["biolink"])
 
 
 @router.get("/pages")
-async def list_pages():
+async def list_pages() -> Any:
     pages = sorted(store.bio_pages.values(), key=lambda p: p.created_at, reverse=True)
     return {"pages": [p.model_dump() for p in pages]}
 
 
 @router.post("/pages")
-async def create_page(req: CreateBioPageRequest):
+async def create_page(req: CreateBioPageRequest) -> Any:
     # Check unique username
     for p in store.bio_pages.values():
         if p.username == req.username:
@@ -35,12 +40,12 @@ async def create_page(req: CreateBioPageRequest):
         bio=req.bio,
     )
     store.bio_pages[page.id] = page
-    store.save()
+    await store.save_async()
     return page.model_dump()
 
 
 @router.get("/pages/{page_id}")
-async def get_page(page_id: str):
+async def get_page(page_id: str) -> Any:
     page = store.bio_pages.get(page_id)
     if not page:
         raise HTTPException(404, "Page not found")
@@ -48,7 +53,7 @@ async def get_page(page_id: str):
 
 
 @router.patch("/pages/{page_id}")
-async def update_page(page_id: str, req: UpdateBioPageRequest):
+async def update_page(page_id: str, req: UpdateBioPageRequest) -> Any:
     page = store.bio_pages.get(page_id)
     if not page:
         raise HTTPException(404, "Page not found")
@@ -61,23 +66,23 @@ async def update_page(page_id: str, req: UpdateBioPageRequest):
     if req.background_color is not None:
         page.background_color = req.background_color
     page.updated_at = datetime.now()
-    store.save()
+    await store.save_async()
     return page.model_dump()
 
 
 @router.delete("/pages/{page_id}")
-async def delete_page(page_id: str):
+async def delete_page(page_id: str) -> Any:
     if page_id not in store.bio_pages:
         raise HTTPException(404, "Page not found")
     store.bio_pages.pop(page_id)
-    store.save()
+    await store.save_async()
     return {"ok": True}
 
 
 # ── Blocks ───────────────────────────────────────────────────
 
 @router.post("/pages/{page_id}/blocks")
-async def add_block(page_id: str, type: BioBlockType, title: Optional[str] = None, url: Optional[str] = None, icon: Optional[str] = None):
+async def add_block(page_id: str, type: BioBlockType, title: str | None = None, url: str | None = None, icon: str | None = None) -> Any:
     page = store.bio_pages.get(page_id)
     if not page:
         raise HTTPException(404, "Page not found")
@@ -92,12 +97,12 @@ async def add_block(page_id: str, type: BioBlockType, title: Optional[str] = Non
     )
     page.blocks.append(block)
     page.updated_at = datetime.now()
-    store.save()
+    await store.save_async()
     return block.model_dump()
 
 
 @router.delete("/pages/{page_id}/blocks/{block_id}")
-async def remove_block(page_id: str, block_id: str):
+async def remove_block(page_id: str, block_id: str) -> Any:
     page = store.bio_pages.get(page_id)
     if not page:
         raise HTTPException(404, "Page not found")
@@ -106,12 +111,12 @@ async def remove_block(page_id: str, block_id: str):
     for i, b in enumerate(page.blocks):
         b.order = i
     page.updated_at = datetime.now()
-    store.save()
+    await store.save_async()
     return {"ok": True}
 
 
 @router.post("/pages/{page_id}/blocks/reorder")
-async def reorder_blocks(page_id: str, block_ids: list[str]):
+async def reorder_blocks(page_id: str, block_ids: list[str]) -> Any:
     """Reorder blocks by providing a list of block IDs in desired order."""
     page = store.bio_pages.get(page_id)
     if not page:
@@ -125,12 +130,12 @@ async def reorder_blocks(page_id: str, block_ids: list[str]):
             new_blocks.append(block_map[bid])
     page.blocks = new_blocks
     page.updated_at = datetime.now()
-    store.save()
+    await store.save_async()
     return {"ok": True}
 
 
 @router.get("/pages/{page_id}/preview")
-async def preview_page(page_id: str):
+async def preview_page(page_id: str) -> Any:
     """Generate HTML preview for the bio page."""
     page = store.bio_pages.get(page_id)
     if not page:
@@ -138,37 +143,52 @@ async def preview_page(page_id: str):
 
     blocks_html = ""
     for block in sorted(page.blocks, key=lambda b: b.order):
+        safe_title = html.escape(block.title or "")
+        safe_url = html.escape(block.url or "#")
         if block.type == BioBlockType.LINK:
-            blocks_html += f'<a href="{block.url or "#"}" class="block">{block.title or "Link"}</a>\n'
+            blocks_html += f'<a href="{safe_url}" class="block">{safe_title or "Link"}</a>\n'
         elif block.type == BioBlockType.BUTTON:
-            blocks_html += f'<a href="{block.url or "#"}" class="button">{block.title or "Button"}</a>\n'
+            blocks_html += f'<a href="{safe_url}" class="button">{safe_title or "Button"}</a>\n'
         elif block.type == BioBlockType.TEXT:
-            blocks_html += f'<p class="text">{block.title or ""}</p>\n'
+            blocks_html += f'<p class="text">{safe_title}</p>\n'
         else:
-            blocks_html += f'<div class="block">{block.title or block.type.value}</div>\n'
+            fallback = html.escape(block.type.value)
+            blocks_html += f'<div class="block">{safe_title or fallback}</div>\n'
 
-    html = f"""<!DOCTYPE html>
+    safe_title = html.escape(page.title)
+    safe_bio = html.escape(page.bio or "")
+    safe_bg = html.escape(page.background_color or "#ffffff")
+    safe_theme = html.escape(page.theme_color or "#000000")
+
+    html_content = f"""<!DOCTYPE html>
 <html>
-<head><title>{page.title}</title>
+<head><title>{safe_title}</title>
 <style>
-body {{ font-family: sans-serif; background: {page.background_color}; display: flex; justify-content: center; padding: 40px 20px; }}
+body {{
+    font-family: sans-serif; background: {safe_bg};
+    display: flex; justify-content: center; padding: 40px 20px;
+}}
 .container {{ max-width: 400px; text-align: center; }}
-h1 {{ color: {page.theme_color}; }}
-.block, .button {{ display: block; padding: 14px 20px; margin: 10px 0; background: white; border-radius: 12px; text-decoration: none; color: #333; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }}
-.button {{ background: {page.theme_color}; color: white; }}
+h1 {{ color: {safe_theme}; }}
+.block, .button {{
+    display: block; padding: 14px 20px; margin: 10px 0;
+    background: white; border-radius: 12px; text-decoration: none;
+    color: #333; box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}}
+.button {{ background: {safe_theme}; color: white; }}
 .text {{ color: #666; }}
 </style></head>
 <body><div class="container">
-<h1>{page.title}</h1>
-<p>{page.bio or ""}</p>
+<h1>{safe_title}</h1>
+<p>{safe_bio}</p>
 {blocks_html}
 </div></body></html>"""
 
-    return {"html": html, "url": f"/bio/{page.username}"}
+    return {"html": html_content, "url": f"/bio/{page.username}"}
 
 
 @router.get("/pages/{page_id}/analytics")
-async def page_analytics(page_id: str):
+async def page_analytics(page_id: str) -> Any:
     """Mock analytics for bio page."""
     page = store.bio_pages.get(page_id)
     if not page:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import random
-from typing import Optional
+from typing import Any
 
 from fastapi import APIRouter
 
@@ -28,7 +28,7 @@ _DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
 
 
 @router.get("/recommend")
-async def recommend_best_time(platform: Optional[Platform] = None):
+async def recommend_best_time(platform: Platform | None = None) -> Any:
     """Get best posting time recommendations for a platform (or all)."""
     platforms = [platform] if platform else list(Platform)
     results = []
@@ -82,7 +82,7 @@ async def recommend_best_time(platform: Optional[Platform] = None):
 
 
 @router.get("/heatmap")
-async def engagement_heatmap(platform: Optional[Platform] = None):
+async def engagement_heatmap(platform: Platform | None = None) -> Any:
     """Get a 7x24 engagement heatmap (day x hour) — mock data."""
     heatmap: list[list[float]] = []
     for day in range(7):
@@ -111,7 +111,7 @@ async def engagement_heatmap(platform: Optional[Platform] = None):
 
 
 @router.get("/next-slot")
-async def next_best_slot(platform: Platform):
+async def next_best_slot(platform: Platform) -> Any:
     """Get the next recommended posting slot from now."""
     from datetime import datetime, timedelta
 
@@ -120,7 +120,7 @@ async def next_best_slot(platform: Platform):
 
     # Find next upcoming slot
     best_dt = None
-    best_score = 0
+    best_score = 0.0
     for day, hour in known:
         # Calculate next occurrence of this day/hour
         days_ahead = day - now.weekday()

@@ -1,7 +1,7 @@
 """YouTube — OAuth connect, publish videos/shorts, quota info."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -17,7 +17,7 @@ router = APIRouter(prefix="/youtube", tags=["YouTube"])
 
 
 @router.get("/oauth-url")
-async def yt_oauth_url():
+async def yt_oauth_url() -> Any:
     """Get Google OAuth 2.0 URL for YouTube authorization."""
     url = youtube_service.get_oauth_url()
     return {"url": url}
@@ -28,7 +28,7 @@ class YTCallbackRequest(BaseModel):
 
 
 @router.post("/callback")
-async def yt_callback(req: YTCallbackRequest):
+async def yt_callback(req: YTCallbackRequest) -> Any:
     """Exchange authorization code for tokens and save credentials."""
     tokens = await youtube_service.exchange_code(req.code)
     if "error" in tokens:
@@ -55,11 +55,11 @@ async def yt_callback(req: YTCallbackRequest):
 
 
 @router.get("/status")
-async def yt_status():
+async def yt_status() -> Any:
     """Check YouTube connection status and quota info."""
     acc = store.get_account(Platform.YOUTUBE)
     has_token = bool(store.yt_access_token)
-    result = {
+    result: dict[str, Any] = {
         "connected": acc.connected,
         "username": acc.username,
         "channel_id": store.yt_channel_id,
@@ -76,14 +76,14 @@ async def yt_status():
             refreshed = await youtube_service.refresh_token(store.yt_refresh_token)
             if "access_token" in refreshed:
                 store.yt_access_token = refreshed["access_token"]
-                store.save()
+                await store.save_async()
                 result["token_valid"] = True
         result["quota"] = await youtube_service.get_quota_info(store.yt_access_token)
     return result
 
 
 @router.post("/disconnect")
-async def yt_disconnect():
+async def yt_disconnect() -> Any:
     """Disconnect YouTube and clear credentials."""
     if store.yt_access_token:
         await youtube_service.revoke_token(store.yt_access_token)
@@ -92,7 +92,7 @@ async def yt_disconnect():
 
 
 @router.post("/refresh-token")
-async def yt_refresh():
+async def yt_refresh() -> Any:
     """Manually refresh YouTube access token."""
     if not store.yt_refresh_token:
         raise HTTPException(400, "Нет refresh token — переподключите YouTube")
@@ -102,7 +102,7 @@ async def yt_refresh():
         raise HTTPException(400, f"Ошибка обновления: {refreshed.get('error_description', refreshed['error'])}")
 
     store.yt_access_token = refreshed["access_token"]
-    store.save()
+    await store.save_async()
     return {"ok": True, "message": "Токен обновлён"}
 
 
@@ -110,7 +110,7 @@ async def yt_refresh():
 
 
 @router.get("/quota")
-async def yt_quota():
+async def yt_quota() -> Any:
     """Get YouTube API quota information."""
     return await youtube_service.get_quota_info(store.yt_access_token)
 
@@ -120,15 +120,15 @@ async def yt_quota():
 
 class YTPublishRequest(BaseModel):
     post_id: str
-    title: Optional[str] = None
-    description: Optional[str] = None
-    tags: Optional[str] = None
-    video_url: Optional[str] = None
+    title: str | None = None
+    description: str | None = None
+    tags: str | None = None
+    video_url: str | None = None
     post_type: YTPostType = YTPostType.VIDEO
 
 
 @router.post("/publish")
-async def yt_publish(req: YTPublishRequest):
+async def yt_publish(req: YTPublishRequest) -> Any:
     """Publish a video/short to YouTube."""
     token = store.yt_access_token
     if not token:
@@ -153,7 +153,7 @@ async def yt_publish(req: YTPublishRequest):
         refreshed = await youtube_service.refresh_token(store.yt_refresh_token)
         if "access_token" in refreshed:
             store.yt_access_token = refreshed["access_token"]
-            store.save()
+            await store.save_async()
             result = await youtube_service.upload_video(
                 refreshed["access_token"], title, description,
                 tags=tags, is_short=is_short,
@@ -166,6 +166,6 @@ async def yt_publish(req: YTPublishRequest):
     post.yt_post_type = req.post_type
     if req.title:
         post.yt_title = req.title
-    store.save()
+    await store.save_async()
 
     return {"ok": True, "youtube_response": result}

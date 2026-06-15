@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════
-// SocialPost Manager — i18n translations
+// Social Nest — i18n translations
 // ═══════════════════════════════════════════
 const I18N = {
   ru: {
@@ -32,6 +32,8 @@ const I18N = {
     'nav.besttime.desc': 'Рекомендации по времени',
     'nav.photoeditor': 'Фоторедактор',
     'nav.photoeditor.desc': 'Редактирование изображений',
+    'nav.videoeditor': 'Видеоредактор',
+    'nav.videoeditor.desc': 'Монтаж и субтитры',
     'nav.reports': 'Отчёты',
     'nav.reports.desc': 'White-label аналитика',
     'nav.team': 'Команда',
@@ -188,7 +190,7 @@ const I18N = {
     'create.template': 'Шаблон',
     'create.whatToPublish': 'Что хотите опубликовать?...',
     'create.media': 'Медиа',
-    'create.mediaFull': 'В полной версии — загрузка фото/видео',
+    'create.mediaFull': 'Загрузка фото/видео уже доступна через локальный upload',
     'create.dragOrSelect': 'Перетащите файл или',
     'create.select': 'выберите',
     'create.publishTime': 'Время публикации',
@@ -297,8 +299,8 @@ const I18N = {
     'canva.download': 'Скачать',
 
     // ── Accounts ──
-    'acc.oauthStub': 'OAuth — заглушки',
-    'acc.oauthDesc': 'Подключение через реальный OAuth доступно только для ВКонтакте. Остальные платформы работают в демо-режиме.',
+    'acc.oauthStub': 'Подключение сервисов',
+    'acc.oauthDesc': 'Подключите платформы через официальные OAuth/API ключи. Если сервиса не хватает, приложение покажет нужные env и scopes.',
     'acc.defaultTone': 'Тональность по умолчанию',
     'acc.reminder': 'Напоминание (мин до поста)',
     'acc.connectVk': 'Подключить ВКонтакте',
@@ -575,7 +577,7 @@ const I18N = {
     // ── Settings page ──
     'set.appearance': 'Внешний вид',
     'set.appearanceDesc': 'Тема и отображение',
-    'set.darkTheme': 'Тёмная тема',
+    'set.darkTheme': 'Ҹмная тема',
     'set.enabled': 'Включена',
     'set.disabled': 'Выключена',
     'set.account': 'Аккаунт',
@@ -673,6 +675,8 @@ const I18N = {
     'nav.besttime.desc': 'Timing recommendations',
     'nav.photoeditor': 'Photo Editor',
     'nav.photoeditor.desc': 'Image editing',
+    'nav.videoeditor': 'Video Editor',
+    'nav.videoeditor.desc': 'Video edits and subtitles',
     'nav.reports': 'Reports',
     'nav.reports.desc': 'White-label analytics',
     'nav.team': 'Team',
@@ -805,7 +809,7 @@ const I18N = {
     'create.template': 'Template',
     'create.whatToPublish': 'What would you like to publish?...',
     'create.media': 'Media',
-    'create.mediaFull': 'Full version — upload photos/videos',
+    'create.mediaFull': 'Photo/video upload is available through local upload',
     'create.dragOrSelect': 'Drag a file or',
     'create.select': 'choose',
     'create.publishTime': 'Publish time',
@@ -908,8 +912,8 @@ const I18N = {
     'canva.noDesigns': 'No designs',
     'canva.download': 'Download',
 
-    'acc.oauthStub': 'OAuth — stubs',
-    'acc.oauthDesc': 'Real OAuth connection is only available for VKontakte. Other platforms work in demo mode.',
+    'acc.oauthStub': 'Service connections',
+    'acc.oauthDesc': 'Connect platforms with official OAuth/API keys. If a service is missing, the app shows the required env vars and scopes.',
     'acc.defaultTone': 'Default tone',
     'acc.reminder': 'Reminder (min before post)',
     'acc.connectVk': 'Connect VKontakte',
@@ -1247,6 +1251,7 @@ const I18N = {
     'nav.abtesting': 'Tests A/B', 'nav.abtesting.desc': 'Pruebas de variantes',
     'nav.besttime': 'Mejor hora', 'nav.besttime.desc': 'Recomendaciones de tiempo',
     'nav.photoeditor': 'Editor de fotos', 'nav.photoeditor.desc': 'Edición de imágenes',
+    'nav.videoeditor': 'Editor de video', 'nav.videoeditor.desc': 'Edición y subtítulos',
     'nav.reports': 'Informes', 'nav.reports.desc': 'Analítica white-label',
     'nav.team': 'Equipo', 'nav.team.desc': 'Roles y colaboración',
     'nav.rss': 'RSS', 'nav.rss.desc': 'Auto-publicación desde feeds',
@@ -1288,6 +1293,7 @@ const I18N = {
     'nav.abtesting': 'A/B-Tests', 'nav.abtesting.desc': 'Variantentests',
     'nav.besttime': 'Beste Zeit', 'nav.besttime.desc': 'Zeitempfehlungen',
     'nav.photoeditor': 'Fotoeditor', 'nav.photoeditor.desc': 'Bildbearbeitung',
+    'nav.videoeditor': 'Videoeditor', 'nav.videoeditor.desc': 'Schnitt und Untertitel',
     'nav.reports': 'Berichte', 'nav.reports.desc': 'White-Label-Analytik',
     'nav.team': 'Team', 'nav.team.desc': 'Rollen & Zusammenarbeit',
     'nav.rss': 'RSS', 'nav.rss.desc': 'Auto-Posting aus Feeds',

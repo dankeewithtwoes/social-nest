@@ -1,13 +1,14 @@
 """Telegram Bot API — connect bot, manage channels, publish."""
 from __future__ import annotations
 
-from typing import Optional
+import contextlib
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.config import TELEGRAM_BOT_TOKEN
-from app.models.enums import Platform, TGPostType
+from app.models.enums import Platform
 from app.services import telegram_service
 from app.store import store
 
@@ -22,7 +23,7 @@ class TgSetTokenRequest(BaseModel):
 
 
 @router.post("/set-token")
-async def tg_set_token(req: TgSetTokenRequest):
+async def tg_set_token(req: TgSetTokenRequest) -> Any:
     """Save Telegram bot token and verify it."""
     token = req.token.strip()
     if not token:
@@ -34,21 +35,23 @@ async def tg_set_token(req: TgSetTokenRequest):
 
     username = bot_info.get("username", "bot")
     store.set_tg_credentials(token, username)
+    await store.save_async()
     return {"ok": True, "username": f"@{username}", "bot_name": bot_info.get("first_name", "")}
 
 
 @router.post("/connect-env")
-async def tg_connect_from_env():
+async def tg_connect_from_env() -> Any:
     """Connect using TELEGRAM_BOT_TOKEN from .env."""
     if not TELEGRAM_BOT_TOKEN:
         raise HTTPException(400, "TELEGRAM_BOT_TOKEN не указан в .env")
 
-    bot_info = await telegram_service.get_me(TELEGRAM_BOT_TOKEN)
+    bot_info = await telegram_service.get_me(TELEGRAM_BOT_TOKEN.get_secret_value() if TELEGRAM_BOT_TOKEN else "")
     if "error" in bot_info:
         raise HTTPException(400, f"Токен из .env невалиден: {bot_info['error']}")
 
     username = bot_info.get("username", "bot")
-    store.set_tg_credentials(TELEGRAM_BOT_TOKEN, username)
+    store.set_tg_credentials(TELEGRAM_BOT_TOKEN.get_secret_value() if TELEGRAM_BOT_TOKEN else "", username)
+    await store.save_async()
     return {"ok": True, "username": f"@{username}"}
 
 
@@ -56,10 +59,10 @@ async def tg_connect_from_env():
 
 
 @router.get("/status")
-async def tg_status():
+async def tg_status() -> Any:
     """Check Telegram bot connection status."""
     acc = store.get_account(Platform.TELEGRAM)
-    token = store.tg_bot_token or TELEGRAM_BOT_TOKEN
+    token = store.tg_bot_token or (TELEGRAM_BOT_TOKEN.get_secret_value() if TELEGRAM_BOT_TOKEN else None)
     result = {
         "connected": acc.connected,
         "username": acc.username,
@@ -68,18 +71,17 @@ async def tg_status():
         "channels": store.tg_channels,
     }
     if token:
-        try:
+        with contextlib.suppress(Exception):
             info = await telegram_service.get_me(token)
             result["token_valid"] = "error" not in info
-        except Exception:
-            pass
     return result
 
 
 @router.post("/disconnect")
-async def tg_disconnect():
+async def tg_disconnect() -> Any:
     """Disconnect Telegram bot and clear data."""
     store.clear_tg_credentials()
+    await store.save_async()
     return {"ok": True, "message": "Telegram отключён"}
 
 
@@ -91,9 +93,9 @@ class TgAddChannelRequest(BaseModel):
 
 
 @router.post("/add-channel")
-async def tg_add_channel(req: TgAddChannelRequest):
+async def tg_add_channel(req: TgAddChannelRequest) -> Any:
     """Add a channel/group where the bot is admin. Verifies access."""
-    token = store.tg_bot_token or TELEGRAM_BOT_TOKEN
+    token = store.tg_bot_token or (TELEGRAM_BOT_TOKEN.get_secret_value() if TELEGRAM_BOT_TOKEN else None)
     if not token:
         raise HTTPException(401, "Telegram бот не подключён")
 
@@ -115,18 +117,20 @@ async def tg_add_channel(req: TgAddChannelRequest):
         "members": members,
     }
     store.add_tg_channel(channel)
+    await store.save_async()
     return {"ok": True, "channel": channel}
 
 
 @router.delete("/channel/{chat_id}")
-async def tg_remove_channel(chat_id: str):
+async def tg_remove_channel(chat_id: str) -> Any:
     """Remove a saved channel/group."""
     store.remove_tg_channel(chat_id)
+    await store.save_async()
     return {"ok": True}
 
 
 @router.get("/channels")
-async def tg_list_channels():
+async def tg_list_channels() -> Any:
     """Return list of saved Telegram channels/groups."""
     return store.tg_channels
 
@@ -137,13 +141,13 @@ async def tg_list_channels():
 class TgPublishRequest(BaseModel):
     post_id: str
     chat_id: str  # target channel/group ID
-    photo_url: Optional[str] = None  # optional photo
+    photo_url: str | None = None  # optional photo
 
 
 @router.post("/publish")
-async def tg_publish(req: TgPublishRequest):
+async def tg_publish(req: TgPublishRequest) -> Any:
     """Publish a post to a Telegram channel/group."""
-    token = store.tg_bot_token or TELEGRAM_BOT_TOKEN
+    token = store.tg_bot_token or (TELEGRAM_BOT_TOKEN.get_secret_value() if TELEGRAM_BOT_TOKEN else None)
     if not token:
         raise HTTPException(401, "Telegram бот не подключён")
 
@@ -172,6 +176,6 @@ async def tg_publish(req: TgPublishRequest):
     post.tg_chat_id = req.chat_id
     if req.photo_url:
         post.tg_photo_url = req.photo_url
-    store.save()
+    await store.save_async()
 
     return {"ok": True, "tg_response": result}

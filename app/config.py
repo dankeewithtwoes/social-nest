@@ -1,62 +1,162 @@
-"""App configuration via environment variables."""
+"""Application settings.
+
+The project mostly reads uppercase constants from this module.  Internally we
+keep a single typed settings object and expose compatibility aliases for the
+older services.
+"""
+
 from __future__ import annotations
-import os
+
 from pathlib import Path
+from typing import Any
 
-# Load .env if present
-_env_file = Path(__file__).parent.parent / ".env"
-if _env_file.exists():
-    for _line in _env_file.read_text(encoding="utf-8").splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _, _v = _line.partition("=")
-            os.environ.setdefault(_k.strip(), _v.strip())
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# ── Paths ─────────────────────────────────────────────────────
-BASE_DIR  = Path(__file__).parent.parent
-DATA_DIR  = BASE_DIR / "data"
-DATA_DIR.mkdir(exist_ok=True)
+TRUE_VALUES = {"1", "true", "yes", "y", "on", "dev", "debug", "development"}
+FALSE_VALUES = {"0", "false", "no", "n", "off", "prod", "production", "release"}
 
-# ── AI ────────────────────────────────────────────────────────
-AI_MOCK          = os.getenv("AI_MOCK", "true").lower() == "true"
-OPENAI_API_KEY   = os.getenv("OPENAI_API_KEY", "")
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-AI_MODEL         = os.getenv("AI_MODEL", "gpt-4o-mini")   # or claude-sonnet-4-6
 
-# ── Free AI APIs ─────────────────────────────────────────────
-GEMINI_API_KEY   = os.getenv("GEMINI_API_KEY", "")
-GROQ_API_KEY     = os.getenv("GROQ_API_KEY", "")
-HF_API_TOKEN     = os.getenv("HF_API_TOKEN", "")
+def _parse_boolish(value: Any) -> Any:
+    """Accept common deployment labels in boolean env vars."""
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in TRUE_VALUES:
+            return True
+        if normalized in FALSE_VALUES:
+            return False
+    return value
 
-# ── Canva ─────────────────────────────────────────────────────
-CANVA_CLIENT_ID     = os.getenv("CANVA_CLIENT_ID", "")
-CANVA_CLIENT_SECRET = os.getenv("CANVA_CLIENT_SECRET", "")
-CANVA_REDIRECT_URI  = os.getenv("CANVA_REDIRECT_URI", "http://localhost:8000/canva-callback")
-CANVA_MOCK          = os.getenv("CANVA_MOCK", "true").lower() == "true"
-CANVA_API_BASE      = "https://api.canva.com/rest/v1"
-CANVA_AUTH_URL      = "https://www.canva.com/api/oauth/authorize"
-CANVA_TOKEN_URL     = "https://api.canva.com/rest/v1/oauth/token"
-CANVA_SCOPES        = "design:content:read design:content:write design:meta:read asset:read asset:write"
 
-# ── Social OAuth (all stubs for MVP) ──────────────────────────
-TWITTER_CLIENT_ID     = os.getenv("TWITTER_CLIENT_ID", "")
-TWITTER_CLIENT_SECRET = os.getenv("TWITTER_CLIENT_SECRET", "")
-INSTAGRAM_CLIENT_ID   = os.getenv("INSTAGRAM_CLIENT_ID", "")
-LINKEDIN_CLIENT_ID    = os.getenv("LINKEDIN_CLIENT_ID", "")
-LINKEDIN_CLIENT_SECRET = os.getenv("LINKEDIN_CLIENT_SECRET", "")
-TELEGRAM_BOT_TOKEN    = os.getenv("TELEGRAM_BOT_TOKEN", "")
-FACEBOOK_APP_ID       = os.getenv("FACEBOOK_APP_ID", "")
-FACEBOOK_APP_SECRET   = os.getenv("FACEBOOK_APP_SECRET", "")
-VK_APP_ID             = os.getenv("VK_APP_ID", "")
-VK_APP_SECRET         = os.getenv("VK_APP_SECRET", "")
-VK_SERVICE_KEY        = os.getenv("VK_SERVICE_KEY", "")
-MAX_BOT_TOKEN         = os.getenv("MAX_BOT_TOKEN", "")
-YOUTUBE_CLIENT_ID     = os.getenv("YOUTUBE_CLIENT_ID", "")
-YOUTUBE_CLIENT_SECRET = os.getenv("YOUTUBE_CLIENT_SECRET", "")
+class AppSettings(BaseSettings):
+    """Typed runtime configuration loaded from environment variables."""
 
-# ── Scheduler ─────────────────────────────────────────────────
-SCHEDULER_INTERVAL_SEC = int(os.getenv("SCHEDULER_INTERVAL_SEC", "30"))
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
 
-# ── Server ────────────────────────────────────────────────────
-HOST = os.getenv("HOST", "127.0.0.1")
-PORT = int(os.getenv("PORT", "8000"))
+    base_dir: Path = Field(default_factory=lambda: Path(__file__).resolve().parent.parent)
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=8000, ge=1, le=65535)
+    debug: bool = False
+    cookie_secure: bool | None = None
+
+    ai_mock: bool = True
+    ai_model: str = "google/gemma-4-31b-it:free"
+    openai_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None
+    hf_api_token: SecretStr | None = None
+    openrouter_api_key: SecretStr | None = None
+    hf_free_only: bool = False
+    site_api_token: str | None = None
+    n8n_webhook_secret: str | None = None
+    n8n_request_timeout_sec: int = Field(default=45, ge=5, le=300)
+    n8n_social_publish_webhook_url: str = (
+        "https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-social-publish-job"
+    )
+    n8n_newsroom_webhook_url: str = (
+        "https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-newsroom-job"
+    )
+    n8n_blog_factory_webhook_url: str = (
+        "https://curious-gray-n8n.duckdns.org:8443/webhook/social-nest/content-plan"
+    )
+    n8n_video_webhook_url: str = (
+        "https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-video-job"
+    )
+    owner_email: str | None = None
+
+    canva_mock: bool = True
+    canva_client_id: str | None = None
+    canva_client_secret: SecretStr | None = None
+    canva_redirect_uri: str = "http://localhost:8000/canva-callback"
+    canva_api_base: str = "https://api.canva.com/rest/v1"
+    canva_auth_url: str = "https://www.canva.com/api/oauth/authorize"
+    canva_token_url: str = "https://api.canva.com/rest/v1/oauth/token"
+    canva_scopes: str = (
+        "design:content:read design:content:write design:meta:read "
+        "asset:read asset:write"
+    )
+
+    twitter_client_id: str | None = None
+    twitter_client_secret: SecretStr | None = None
+    linkedin_client_id: str | None = None
+    linkedin_client_secret: SecretStr | None = None
+    telegram_bot_token: SecretStr | None = None
+    facebook_app_id: str | None = None
+    facebook_app_secret: SecretStr | None = None
+    vk_app_id: str | None = None
+    vk_app_secret: SecretStr | None = None
+    vk_service_key: SecretStr | None = None
+    max_bot_token: SecretStr | None = None
+    youtube_client_id: str | None = None
+    youtube_client_secret: SecretStr | None = None
+
+    scheduler_interval_sec: int = Field(default=30, ge=5)
+
+    @field_validator(
+        "debug",
+        "cookie_secure",
+        "ai_mock",
+        "canva_mock",
+        "hf_free_only",
+        mode="before",
+    )
+    @classmethod
+    def parse_boolish(cls, value: Any) -> Any:
+        return _parse_boolish(value)
+
+
+settings = AppSettings()
+
+BASE_DIR = settings.base_dir
+DATA_DIR = BASE_DIR / "data"
+DATA_DIR.mkdir(exist_ok=True, parents=True)
+
+AI_MOCK = settings.ai_mock
+AI_MODEL = settings.ai_model
+OPENAI_API_KEY = settings.openai_api_key
+ANTHROPIC_API_KEY = settings.anthropic_api_key
+GEMINI_API_KEY = settings.gemini_api_key
+GROQ_API_KEY = settings.groq_api_key
+HF_API_TOKEN = settings.hf_api_token
+OPENROUTER_API_KEY = settings.openrouter_api_key
+HF_FREE_ONLY = settings.hf_free_only
+SITE_API_TOKEN = settings.site_api_token
+N8N_WEBHOOK_SECRET = settings.n8n_webhook_secret
+N8N_REQUEST_TIMEOUT_SEC = settings.n8n_request_timeout_sec
+N8N_SOCIAL_PUBLISH_WEBHOOK_URL = settings.n8n_social_publish_webhook_url
+N8N_VIDEO_WEBHOOK_URL = settings.n8n_video_webhook_url
+N8N_NEWSROOM_WEBHOOK_URL = settings.n8n_newsroom_webhook_url
+N8N_BLOG_FACTORY_WEBHOOK_URL = settings.n8n_blog_factory_webhook_url
+OWNER_EMAIL = settings.owner_email
+
+CANVA_MOCK = settings.canva_mock
+CANVA_CLIENT_ID = settings.canva_client_id
+CANVA_CLIENT_SECRET = settings.canva_client_secret
+CANVA_REDIRECT_URI = settings.canva_redirect_uri
+CANVA_API_BASE = settings.canva_api_base
+CANVA_AUTH_URL = settings.canva_auth_url
+CANVA_TOKEN_URL = settings.canva_token_url
+CANVA_SCOPES = settings.canva_scopes
+
+TWITTER_CLIENT_ID = settings.twitter_client_id
+TWITTER_CLIENT_SECRET = settings.twitter_client_secret
+LINKEDIN_CLIENT_ID = settings.linkedin_client_id
+LINKEDIN_CLIENT_SECRET = settings.linkedin_client_secret
+TELEGRAM_BOT_TOKEN = settings.telegram_bot_token
+FACEBOOK_APP_ID = settings.facebook_app_id
+FACEBOOK_APP_SECRET = settings.facebook_app_secret
+VK_APP_ID = settings.vk_app_id
+VK_APP_SECRET = settings.vk_app_secret
+VK_SERVICE_KEY = settings.vk_service_key
+MAX_BOT_TOKEN = settings.max_bot_token
+YOUTUBE_CLIENT_ID = settings.youtube_client_id
+YOUTUBE_CLIENT_SECRET = settings.youtube_client_secret
+
+SCHEDULER_INTERVAL_SEC = settings.scheduler_interval_sec

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -30,15 +29,15 @@ class CanvaPreset(BaseModel):
 
 
 class CanvaCreateRequest(BaseModel):
-    preset_name: Optional[str] = None
-    platform: Optional[Platform] = None
-    title: Optional[str] = None
-    template_id: Optional[str] = None
+    preset_name: str | None = None
+    platform: Platform | None = None
+    title: str | None = None
+    template_id: str | None = None
 
 
 class CanvaImportRequest(BaseModel):
     design_id: str
-    post_id: Optional[str] = None
+    post_id: str | None = None
 
 
 class CanvaExportRequest(BaseModel):
@@ -64,7 +63,7 @@ class CanvaToken(BaseModel):
 class CanvaUserProfile(BaseModel):
     user_id: str
     display_name: str
-    email: Optional[str] = None
-    avatar_url: Optional[str] = None
-    team_id: Optional[str] = None
-    team_name: Optional[str] = None
+    email: str | None = None
+    avatar_url: str | None = None
+    team_id: str | None = None
+    team_name: str | None = None

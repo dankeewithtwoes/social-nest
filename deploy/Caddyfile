@@ -1,0 +1,4 @@
+socialnest.84.22.151.30.nip.io {
+    encode gzip
+    reverse_proxy app:8000
+}

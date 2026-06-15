@@ -1,8 +1,9 @@
 """VK OAuth flow (VK ID OAuth 2.1) and publishing API."""
 from __future__ import annotations
 
+import contextlib
 import logging
-from typing import Optional
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -21,7 +22,7 @@ router = APIRouter(prefix="/vk", tags=["VK"])
 # ── OAuth (VK ID 2.1 with PKCE) ──────────────────────────────
 
 @router.get("/auth")
-async def vk_auth():
+async def vk_auth() -> Any:
     """Return VK ID OAuth 2.1 authorization URL with PKCE."""
     if not VK_APP_ID:
         raise HTTPException(400, "VK_APP_ID не указан в .env файле")
@@ -30,7 +31,7 @@ async def vk_auth():
 
 
 @router.get("/token-url")
-async def get_token_url():
+async def get_token_url() -> Any:
     """Return VK ID OAuth URL (same as /auth)."""
     if not VK_APP_ID:
         raise HTTPException(400, "VK_APP_ID не указан в .env")
@@ -45,7 +46,7 @@ class VkCodeExchangeRequest(BaseModel):
 
 
 @router.post("/exchange-code")
-async def exchange_code(req: VkCodeExchangeRequest):
+async def exchange_code(req: VkCodeExchangeRequest) -> Any:
     """Exchange VK ID authorization code for access token (PKCE flow)."""
     code_verifier = vk_service.get_code_verifier(req.state)
     if not code_verifier:
@@ -72,7 +73,7 @@ async def exchange_code(req: VkCodeExchangeRequest):
     # Get user info via VK ID endpoint (works without VK API permissions)
     username = f"id{vk_user_id}"
     avatar = None
-    try:
+    with contextlib.suppress(Exception):
         vkid_info = await vk_service.get_vkid_user_info(access_token)
         user = vkid_info.get("user", {})
         if user:
@@ -80,21 +81,18 @@ async def exchange_code(req: VkCodeExchangeRequest):
             last = user.get("last_name", "")
             username = f"{first} {last}".strip() or username
             avatar = user.get("avatar", "")
-    except Exception:
-        pass
     # Fallback to VK API if VK ID didn't return info
     if username == f"id{vk_user_id}":
-        try:
+        with contextlib.suppress(Exception):
             user_info = await vk_service.get_user_info(access_token)
             if "error" not in user_info and user_info.get("id"):
                 first = user_info.get("first_name", "")
                 last = user_info.get("last_name", "")
                 username = f"{first} {last}".strip() or username
                 avatar = user_info.get("photo_50") or avatar
-        except Exception:
-            pass
 
     store.set_vk_credentials(access_token, vk_user_id, username, avatar)
+    await store.save_async()
     return {"ok": True, "username": username}
 
 
@@ -103,7 +101,7 @@ class VkTokenRequest(BaseModel):
 
 
 @router.post("/set-token")
-async def set_token(req: VkTokenRequest):
+async def set_token(req: VkTokenRequest) -> Any:
     """Save user-provided VK access token (user or community token)."""
     token = extract_vk_token(req.token.strip())
     if not token:
@@ -118,6 +116,7 @@ async def set_token(req: VkTokenRequest):
         username = f"{first} {last}".strip() or f"id{vk_user_id}"
         avatar = user_info.get("photo_50")
         store.set_vk_credentials(token, vk_user_id, username, avatar)
+        await store.save_async()
         return {"ok": True, "username": username}
 
     # Try as community token
@@ -127,6 +126,7 @@ async def set_token(req: VkTokenRequest):
         group_name = group_info.get("name", f"club{group_id}")
         avatar = group_info.get("photo_50") or group_info.get("photo_200")
         store.set_vk_credentials(token, -group_id, f"Сообщество: {group_name}", avatar)
+        await store.save_async()
         return {"ok": True, "username": group_name}
 
     raise HTTPException(400, "Токен недействителен — не удалось определить пользователя или сообщество")
@@ -135,21 +135,22 @@ async def set_token(req: VkTokenRequest):
 # ── Service key connect (без OAuth) ──────────────────────────
 
 @router.post("/connect-service")
-async def connect_with_service_key():
+async def connect_with_service_key() -> Any:
     """Connect VK using the service key from .env (no OAuth needed)."""
     if not VK_SERVICE_KEY:
         raise HTTPException(400, "VK_SERVICE_KEY не указан в .env")
-    store.set_vk_credentials(VK_SERVICE_KEY, 0, "Сервисный аккаунт")
+    store.set_vk_credentials(VK_SERVICE_KEY.get_secret_value() if VK_SERVICE_KEY else "", 0, "Сервисный аккаунт")
+    await store.save_async()
     return {"ok": True, "message": "VK подключён через сервисный ключ"}
 
 
 # ── Status & Disconnect ─────────────────────────────────────
 
 @router.get("/status")
-async def vk_status():
+async def vk_status() -> Any:
     """Check VK connection status and token validity."""
     acc = store.get_account(Platform.VK)
-    token = store.vk_token or VK_SERVICE_KEY
+    token = store.vk_token or (VK_SERVICE_KEY.get_secret_value() if VK_SERVICE_KEY else None)
     result = {
         "connected": acc.connected,
         "username": acc.username,
@@ -159,27 +160,26 @@ async def vk_status():
         "token_valid": False,
     }
     if token:
-        try:
+        with contextlib.suppress(Exception):
             info = await vk_service.get_user_info(token)
             result["token_valid"] = "error" not in info and bool(info.get("id"))
-        except Exception:
-            pass
     return result
 
 
 @router.post("/disconnect")
-async def vk_disconnect():
+async def vk_disconnect() -> Any:
     """Disconnect VK account and clear stored token."""
     store.clear_vk_credentials()
+    await store.save_async()
     return {"ok": True, "message": "VK отключён"}
 
 
 # ── Communities ───────────────────────────────────────────────
 
 @router.get("/communities")
-async def get_communities():
+async def get_communities() -> Any:
     """Return list of VK communities where user can post."""
-    token = store.vk_token or VK_SERVICE_KEY
+    token = store.vk_token or (VK_SERVICE_KEY.get_secret_value() if VK_SERVICE_KEY else None)
     if not token:
         raise HTTPException(401, "VK аккаунт не подключён или токен не найден")
     communities = await vk_service.get_communities(token)
@@ -199,16 +199,16 @@ async def get_communities():
 class VkPublishRequest(BaseModel):
     post_id: str
     post_type: VKPostType = VKPostType.WALL_OWN
-    community_id: Optional[int] = None
-    photo_url: Optional[str] = None
-    video_link: Optional[str] = None
-    link_url: Optional[str] = None
+    community_id: int | None = None
+    photo_url: str | None = None
+    video_link: str | None = None
+    link_url: str | None = None
 
 
 @router.post("/publish")
-async def vk_publish(req: VkPublishRequest):
+async def vk_publish(req: VkPublishRequest) -> Any:
     """Publish a post to VK with the specified type."""
-    token = store.vk_token or VK_SERVICE_KEY
+    token = store.vk_token or (VK_SERVICE_KEY.get_secret_value() if VK_SERVICE_KEY else None)
     if not token:
         raise HTTPException(401, "VK не подключён. Нажмите 'Подключить через сервисный ключ'.")
 
@@ -216,7 +216,7 @@ async def vk_publish(req: VkPublishRequest):
     if not post:
         raise HTTPException(404, "Пост не найден")
 
-    result: dict = {}
+    result: dict[str, Any] = {}
 
     if req.post_type == VKPostType.WALL_OWN:
         result = await vk_service.post_wall(token, post.content)
@@ -258,6 +258,6 @@ async def vk_publish(req: VkPublishRequest):
         post.vk_photo_url = req.photo_url
     if req.video_link:
         post.vk_video_link = req.video_link
-    store.save()
+    await store.save_async()
 
     return {"ok": True, "vk_response": result.get("response", result)}

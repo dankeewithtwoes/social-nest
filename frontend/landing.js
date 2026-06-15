@@ -1,4 +1,6 @@
 (() => {
+  const API_BASE = "/api/v1";
+
   const platformLabels = {
     instagram: "Instagram",
     telegram: "Telegram",
@@ -17,7 +19,7 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/\"/g, "&quot;")
+      .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
 
   const setStatus = (el, message, isError = false) => {
@@ -36,14 +38,27 @@
     button.textContent = isLoading ? loadingText : button.dataset.defaultText;
   };
 
-  const renderHtml = (container, html) => {
+  const clearContainer = (container) => {
     if (!container) return;
     container.classList.remove("empty");
-    container.innerHTML = html;
+    container.innerHTML = "";
+  };
+
+  const appendNodes = (container, nodes) => {
+    if (!container) return;
+    clearContainer(container);
+    nodes.forEach((node) => container.appendChild(node));
+  };
+
+  const createEl = (tag, text, opts = {}) => {
+    const el = document.createElement(tag);
+    if (text) el.textContent = text;
+    if (opts.className) el.className = opts.className;
+    return el;
   };
 
   const apiPost = async (path, payload) => {
-    const response = await fetch(path, {
+    const response = await fetch(`${API_BASE}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -95,20 +110,44 @@
       setLoading(submit, true, "Генерация...");
 
       try {
-        const data = await apiPost("/api/v1/ai/generate", payload);
+        const data = await apiPost("/ai/generate", payload);
         const variants = Array.isArray(data.variants) ? data.variants : [];
         const hashtags = Array.isArray(data.hashtags) ? data.hashtags : [];
-        const cta = data.suggested_cta ? `<p><strong>CTA:</strong> ${escapeHtml(data.suggested_cta)}</p>` : "";
+        const nodes = [];
 
-        const variantsHtml = variants.length
-          ? `<ol>${variants.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ol>`
-          : "<p>Варианты не получены.</p>";
+        if (variants.length) {
+          const ol = createEl("ol");
+          variants.forEach((item) => {
+            const li = createEl("li");
+            li.textContent = item;
+            ol.appendChild(li);
+          });
+          nodes.push(ol);
+        } else {
+          nodes.push(createEl("p", "Варианты не получены."));
+        }
 
-        const hashtagsHtml = hashtags.length
-          ? `<p><strong>Хэштеги:</strong> ${hashtags.map((tag) => `<code>${escapeHtml(tag)}</code>`).join(" ")}</p>`
-          : "";
+        if (hashtags.length) {
+          const p = createEl("p");
+          const strong = createEl("strong", "Хэштеги: ");
+          p.appendChild(strong);
+          hashtags.forEach((tag, idx) => {
+            const code = createEl("code", tag);
+            p.appendChild(code);
+            if (idx < hashtags.length - 1) p.appendChild(document.createTextNode(" "));
+          });
+          nodes.push(p);
+        }
 
-        renderHtml(result, `${variantsHtml}${hashtagsHtml}${cta}`);
+        if (data.suggested_cta) {
+          const p = createEl("p");
+          const strong = createEl("strong", "CTA: ");
+          p.appendChild(strong);
+          p.appendChild(document.createTextNode(data.suggested_cta));
+          nodes.push(p);
+        }
+
+        appendNodes(result, nodes);
         setStatus(status, "Готово. Можно менять тему и запускать снова.");
       } catch (error) {
         setStatus(status, `Ошибка генерации: ${error.message}`, true);
@@ -138,20 +177,24 @@
       setLoading(submit, true, "Адаптация...");
 
       try {
-        const data = await apiPost("/api/v1/ai/adapt", {
+        const data = await apiPost("/ai/adapt", {
           content,
           from_platform: form.from_platform.value,
           to_platform: form.to_platform.value,
         });
 
         const variant = Array.isArray(data.variants) && data.variants.length ? data.variants[0] : "Ответ пуст";
-        const from = platformLabels[form.from_platform.value] || form.from_platform.value;
-        const to = platformLabels[form.to_platform.value] || form.to_platform.value;
+        const fromLabel = platformLabels[form.from_platform.value] || form.from_platform.value;
+        const toLabel = platformLabels[form.to_platform.value] || form.to_platform.value;
 
-        renderHtml(
-          result,
-          `<p><strong>${escapeHtml(from)} -> ${escapeHtml(to)}</strong></p><p>${escapeHtml(variant)}</p>`
-        );
+        const nodes = [];
+        const header = createEl("p");
+        const strong = createEl("strong", `${fromLabel} -> ${toLabel}`);
+        header.appendChild(strong);
+        nodes.push(header);
+        nodes.push(createEl("p", variant));
+
+        appendNodes(result, nodes);
         setStatus(status, "Готово. Попробуйте другую связку каналов.");
       } catch (error) {
         setStatus(status, `Ошибка адаптации: ${error.message}`, true);
@@ -181,31 +224,36 @@
       setLoading(submit, true, "Планируем...");
 
       try {
-        const data = await apiPost("/api/v1/ai/ideas", {
+        const data = await apiPost("/ai/ideas", {
           niche,
           period: form.period.value,
         });
 
         const ideas = Array.isArray(data.ideas) ? data.ideas : [];
         if (!ideas.length) {
-          renderHtml(result, "<p>Идеи не получены.</p>");
+          appendNodes(result, [createEl("p", "Идеи не получены.")]);
           setStatus(status, "Сервис вернул пустой ответ.", true);
           return;
         }
 
         const limit = ideas.slice(0, Math.min(ideas.length, 10));
-        const items = limit
-          .map((idea) => {
-            const platform = platformLabels[idea.recommended_platform] || idea.recommended_platform || "-";
-            return `<li>
-              <strong>День ${escapeHtml(idea.day)}</strong>: ${escapeHtml(idea.topic)}<br />
-              <span>${escapeHtml(idea.description)}</span><br />
-              <em>${escapeHtml(idea.content_type)} | ${escapeHtml(platform)}</em>
-            </li>`;
-          })
-          .join("");
+        const ol = createEl("ol");
+        limit.forEach((idea) => {
+          const platform = platformLabels[idea.recommended_platform] || idea.recommended_platform || "-";
+          const li = createEl("li");
+          const strong = createEl("strong", `День ${idea.day}: `);
+          li.appendChild(strong);
+          li.appendChild(document.createTextNode(idea.topic));
+          li.appendChild(createEl("br"));
+          const span = createEl("span", idea.description);
+          li.appendChild(span);
+          li.appendChild(createEl("br"));
+          const em = createEl("em", `${idea.content_type} | ${platform}`);
+          li.appendChild(em);
+          ol.appendChild(li);
+        });
 
-        renderHtml(result, `<ol>${items}</ol>`);
+        appendNodes(result, [ol]);
         setStatus(status, `Готово. Получено идей: ${ideas.length}.`);
       } catch (error) {
         setStatus(status, `Ошибка планирования: ${error.message}`, true);

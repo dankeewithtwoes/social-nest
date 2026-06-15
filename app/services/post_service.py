@@ -1,28 +1,42 @@
-"""Business logic for posts."""
-
 from __future__ import annotations
+
+"""Business logic for posts."""
 
 import asyncio
 import logging
 from datetime import datetime
-from typing import Optional
+from typing import Any
 
-from app.config import TELEGRAM_BOT_TOKEN, VK_SERVICE_KEY
+from app.config import TELEGRAM_BOT_TOKEN, VK_SERVICE_KEY, settings
 
 logger = logging.getLogger(__name__)
 from app.models.enums import FBPostType, LIPostType, Platform, PostStatus, VKPostType, YTPostType
-from app.models.post import Post, PostAnalytics
-from app.services import facebook_service, linkedin_service, max_service, notification_service, telegram_service, twitter_service, vk_service, youtube_service
+from app.models.post import HistoricalPostImportResponse, Post, PostAnalytics
+from app.services import (
+    dzen_service,
+    facebook_service,
+    linkedin_service,
+    max_service,
+    notification_service,
+    ord_service,
+    rutube_service,
+    telegram_service,
+    twitter_service,
+    vk_service,
+    youtube_service,
+)
 from app.store import store
 from app.utils.vk_utils import extract_vk_token
 
 
 async def _publish_to_vk(post: Post) -> tuple[bool, str | None]:
     """Publish post to VK. Returns (success, external_post_id)."""
-    raw_token = store.vk_token or VK_SERVICE_KEY
+    raw_token = store.vk_token or (VK_SERVICE_KEY.get_secret_value() if VK_SERVICE_KEY else None)
     if not raw_token:
         logger.warning("VK publish skipped — no token configured")
         return False, None
+    if settings.debug and not store.vk_token:
+        return True, f"vk-mock-{post.id}"
     token = extract_vk_token(raw_token)
 
     try:
@@ -85,7 +99,7 @@ async def _publish_to_vk(post: Post) -> tuple[bool, str | None]:
 
 async def _publish_to_telegram(post: Post) -> tuple[bool, str | None]:
     """Publish post to Telegram. Returns (success, message_id)."""
-    token = store.tg_bot_token or TELEGRAM_BOT_TOKEN
+    token = store.tg_bot_token or (TELEGRAM_BOT_TOKEN.get_secret_value() if TELEGRAM_BOT_TOKEN else None)
     if not token:
         logger.warning("Telegram publish skipped — no bot token configured")
         return False, None
@@ -192,7 +206,7 @@ async def _publish_to_twitter(post: Post) -> tuple[bool, str | None]:
                 store.twitter_refresh_token = refreshed.get(
                     "refresh_token", store.twitter_refresh_token
                 )
-                store.save()
+                await store.save_async()
                 result = await twitter_service.post_tweet(refreshed["access_token"], text)
 
         if "error" in result:
@@ -320,7 +334,7 @@ async def _publish_to_youtube(post: Post) -> tuple[bool, str | None]:
             refreshed = await youtube_service.refresh_token(store.yt_refresh_token)
             if "access_token" in refreshed:
                 store.yt_access_token = refreshed["access_token"]
-                store.save()
+                await store.save_async()
                 result = await youtube_service.upload_video(
                     refreshed["access_token"], title, description,
                     tags=tags, is_short=is_short, video_url=post.yt_video_url,
@@ -337,6 +351,40 @@ async def _publish_to_youtube(post: Post) -> tuple[bool, str | None]:
     except Exception as e:
         logger.error("YouTube publish exception: %s", e)
         return False, None
+
+
+async def _publish_to_dzen(post: Post) -> tuple[bool, str | None]:
+    """Publish post to Dzen. Returns (success, external_id)."""
+    if not store.dzen_token:
+        logger.warning("Dzen publish skipped - no token configured")
+        return False, None
+    try:
+        result = await dzen_service.publish_article(store.dzen_token, post.content)
+    except Exception as e:
+        logger.error("Dzen publish exception: %s", e)
+        return False, None
+    return True, str(result.get("id") or "")
+
+
+async def _publish_to_rutube(post: Post) -> tuple[bool, str | None]:
+    """Publish post to RuTube. Returns (success, external_id)."""
+    if not store.rutube_token:
+        logger.warning("RuTube publish skipped - no token configured")
+        return False, None
+    if not post.rutube_video_url:
+        logger.error("RuTube publish: video_url is required")
+        return False, None
+    try:
+        result = await rutube_service.publish_video(
+            store.rutube_token,
+            title=post.yt_title or post.content[:100],
+            description=post.yt_description or post.content,
+            video_url=post.rutube_video_url,
+        )
+    except Exception as e:
+        logger.error("RuTube publish exception: %s", e)
+        return False, None
+    return True, str(result.get("id") or "")
 
 
 async def _publish_single(post: Post, platform: Platform) -> tuple[Platform, bool, str | None]:
@@ -362,6 +410,12 @@ async def _publish_single(post: Post, platform: Platform) -> tuple[Platform, boo
     if platform == Platform.YOUTUBE and store.yt_access_token:
         ok, ext_id = await _publish_to_youtube(post)
         return platform, ok, ext_id
+    if platform == Platform.DZEN and store.dzen_token:
+        ok, ext_id = await _publish_to_dzen(post)
+        return platform, ok, ext_id
+    if platform == Platform.RUTUBE and store.rutube_token:
+        ok, ext_id = await _publish_to_rutube(post)
+        return platform, ok, ext_id
     # No credentials — skip
     logger.warning("Platform %s skipped — no credentials configured", platform.value)
     return platform, False, None
@@ -369,6 +423,7 @@ async def _publish_single(post: Post, platform: Platform) -> tuple[Platform, boo
 
 async def simulate_publish(post: Post) -> Post:
     """Publish to social networks concurrently."""
+    await ord_service.ensure_ad_marked(post)
     tasks = [_publish_single(post, p) for p in post.platforms]
     outcomes = await asyncio.gather(*tasks)
 
@@ -394,11 +449,11 @@ async def simulate_publish(post: Post) -> Post:
         post.status = PostStatus.FAILED
         notification_service.send_publish_error(post.id, "All platforms failed")
 
-    store.save()
+    await store.save_async()
     return post
 
 
-async def publish_now(post_id: str) -> Optional[Post]:
+async def publish_now(post_id: str) -> Post | None:
     """Publish a post immediately (simulated)."""
     post = store.get_post(post_id)
     if not post:
@@ -406,29 +461,29 @@ async def publish_now(post_id: str) -> Optional[Post]:
     return await simulate_publish(post)
 
 
-async def cancel_scheduled(post_id: str) -> Optional[Post]:
+async def cancel_scheduled(post_id: str) -> Post | None:
     """Cancel a scheduled post."""
     post = store.get_post(post_id)
     if not post or post.status != PostStatus.SCHEDULED:
         return None
     post.status = PostStatus.DRAFT
     post.scheduled_at = None
-    store.save()
+    await store.save_async()
     return post
 
 
-async def reschedule_post(post_id: str, new_time: datetime) -> Optional[Post]:
+async def reschedule_post(post_id: str, new_time: datetime) -> Post | None:
     """Reschedule a post to a new time. new_time must be in the future."""
     post = store.get_post(post_id)
     if not post or new_time <= datetime.now():
         return None
     post.scheduled_at = new_time
     post.status = PostStatus.SCHEDULED
-    store.save()
+    await store.save_async()
     return post
 
 
-def save_post_as_template(post_id: str) -> Optional[str]:
+def save_post_as_template(post_id: str) -> str | None:
     """Save a post as a user template. Returns template ID."""
     from app.models.enums import TemplateCategory
     from app.models.template import Template
@@ -446,3 +501,80 @@ def save_post_as_template(post_id: str) -> Optional[str]:
     )
     created = store.create_template(template)
     return created.id
+
+
+async def import_historical_posts(
+    req: Any,
+    *,
+    user: Any,
+    team_id: str | None,
+    project_id: str | None,
+) -> HistoricalPostImportResponse:
+    """Import published posts from connected social accounts."""
+    from app.models.enums import Platform
+    from app.models.post import (
+        HistoricalImportConnectionRequirement,
+        HistoricalPostImportResponse,
+    )
+
+    created = 0
+    skipped = 0
+    imported: list[Post] = []
+    warnings: list[str] = []
+    required_connections: list[HistoricalImportConnectionRequirement] = []
+
+    for platform in req.platforms:
+        if platform == Platform.YOUTUBE:
+            if not store.yt_access_token or not store.yt_channel_id:
+                required_connections.append(
+                    HistoricalImportConnectionRequirement(
+                        platform=platform,
+                        message="Подключите YouTube-канал для импорта истории",
+                        required=["youtube_channel"],
+                    )
+                )
+                continue
+            videos = await youtube_service.list_videos(store.yt_access_token, max_results=req.limit)
+            for video in videos:
+                snippet = video.get("snippet", {})
+                post = store.create_post(
+                    content=snippet.get("title", "") + "\n\n" + snippet.get("description", ""),
+                    platforms=[platform],
+                    team_id=team_id,
+                    project_id=project_id,
+                    created_by_user_id=user.id,
+                )
+                post.status = PostStatus.PUBLISHED
+                post.published_at = datetime.fromisoformat(snippet.get("publishedAt", "").replace("Z", "+00:00")).replace(tzinfo=None)
+                post.platform_post_ids = {"youtube": video.get("id", {}).get("videoId", "")}
+                imported.append(post)
+                created += 1
+        elif platform == Platform.TELEGRAM:
+            required_connections.append(
+                HistoricalImportConnectionRequirement(
+                    platform=platform,
+                    message="Подключите Telegram-бота для импорта истории",
+                    required=["telegram_bot"],
+                )
+            )
+            warnings.append("Telegram не подключён — импорт невозможен")
+        elif platform == Platform.INSTAGRAM:
+            required_connections.append(
+                HistoricalImportConnectionRequirement(
+                    platform=platform,
+                    message="Подключите Instagram Business аккаунт для импорта истории",
+                    required=["instagram_business"],
+                )
+            )
+            warnings.append("Instagram не подключён — импорт невозможен")
+        else:
+            warnings.append(f"Импорт для {platform.value} пока не поддерживается")
+
+    await store.save_async()
+    return HistoricalPostImportResponse(
+        created=created,
+        skipped=skipped,
+        imported=imported,
+        warnings=warnings,
+        required_connections=required_connections,
+    )

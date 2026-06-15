@@ -1,0 +1,482 @@
+{
+  "name": "Social Nest Hybrid Video Generator",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true
+  },
+  "nodes": [
+    {
+      "id": "note-overview",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -720,
+        -280
+      ],
+      "parameters": {
+        "width": 980,
+        "height": 300,
+        "content": "## Social Nest Hybrid Video Generator\n\nProduction-safe video pipeline for Social Nest. It accepts an approved script from the app, validates the shared secret, routes to a premium Runway/Stability branch when credentials exist, and otherwise calls Social Nest free video fallback. The workflow always returns structured JSON and calls back into Social Nest with status, artifacts, warnings, and provider metadata."
+      }
+    },
+    {
+      "id": "webhook-video",
+      "name": "Receive Approved Video Job",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -520,
+        100
+      ],
+      "webhookId": "socialnest-hf-saas-video-job",
+      "parameters": {
+        "path": "hf-saas-video-job",
+        "httpMethod": "POST",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "normalize-video",
+      "name": "Normalize Video Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -300,
+        100
+      ],
+      "parameters": {
+        "jsCode": "const body = $json.body || $json;\nconst payload = body.payload || {};\nreturn [{ json: {\n  jobId: body.jobId || `video_${Date.now()}`,\n  userId: body.userId || '',\n  projectId: body.projectId || 'default',\n  callbackUrl: body.callbackUrl,\n  siteApiToken: body.siteApiToken || '',\n  n8nSecret: body.n8nSecret || '',\n  expectedSecret: $env.N8N_WEBHOOK_SECRET || '',\n  internalEndpoints: body.internalEndpoints || {},\n  payload,\n  script: payload.script || body.script || {},\n  scriptApproved: Boolean(payload.scriptApproved),\n  freeOnly: Boolean(body.freeOnly),\n  requestedAt: new Date().toISOString(),\n  premiumReady: Boolean($env.RUNWAY_API_KEY && $env.STABILITY_API_KEY && !body.freeOnly && payload.premiumProvider !== false)\n}}];"
+      }
+    },
+    {
+      "id": "validate-secret",
+      "name": "Validate Secret",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -80,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "or",
+          "conditions": [
+            {
+              "leftValue": "={{ !$json.expectedSecret }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "leftValue": "={{ $json.n8nSecret === $json.expectedSecret }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "auth-error",
+      "name": "Return Auth Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        120,
+        260
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok:false, code:'invalid_n8n_secret', stage:'validate_secret', status:'failed' }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "validate-script",
+      "name": "Validate Approved Script",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        140,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.scriptApproved }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "leftValue": "={{ Boolean($json.script && $json.script.scenes && $json.script.scenes.length) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "validation-error",
+      "name": "Return Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        360,
+        260
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok:false, code:'video_script_not_approved', stage:'validate_approved_script', status:'failed', message:'Approved script with scenes is required.' }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "route-hybrid",
+      "name": "Route Hybrid Video Mode",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        380,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.premiumReady }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "premium-runway",
+      "name": "Submit Premium Runway Job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        620,
+        -20
+      ],
+      "continueOnFail": true,
+      "parameters": {
+        "url": "https://api.dev.runwayml.com/v1/image_to_video",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ promptText: ($json.payload.videoPrompt || $json.script.summary || $json.payload.topic || 'Social Nest video').slice(0, 900), model: 'gen3a_turbo', duration: Math.max(5, Math.min(10, Number($json.payload.durationSeconds || 5))), ratio: $json.payload.aspectRatio || '1280:768', watermark: false }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.RUNWAY_API_KEY }}"
+            },
+            {
+              "name": "X-Runway-Version",
+              "value": "2024-11-06"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        }
+      }
+    },
+    {
+      "id": "premium-package",
+      "name": "Package Premium Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        -20
+      ],
+      "parameters": {
+        "jsCode": "const src = $('Normalize Video Payload').first().json;\nconst runway = $json || {};\nreturn [{ json: {\n  ok: true,\n  jobId: src.jobId,\n  status: runway.id ? 'running' : 'waiting_review',\n  stage: runway.id ? 'runway_task_submitted' : 'premium_provider_warning',\n  progress: runway.id ? 55 : 80,\n  aiProvider: runway.id ? 'runway' : 'free-local',\n  result: {\n    provider: runway.id ? 'runway' : 'free-local',\n    runwayTaskId: runway.id || '',\n    videoUrl: runway.output?.[0] || '',\n    script: src.script,\n    warnings: runway.id ? [] : ['Premium Runway request did not return a task id; use Social Nest fallback result.']\n  }\n}}];"
+      }
+    },
+    {
+      "id": "free-fallback",
+      "name": "Free Video Fallback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        620,
+        180
+      ],
+      "parameters": {
+        "url": "={{ $json.internalEndpoints.freeVideo }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jobId:$json.jobId, userId:$json.userId, projectId:$json.projectId, payload:$json.payload, script:$json.script, scriptApproved:$json.scriptApproved }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $json.siteApiToken ? 'Bearer ' + $json.siteApiToken : '' }}"
+            },
+            {
+              "name": "x-n8n-secret",
+              "value": "={{ $json.n8nSecret }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 180000
+        }
+      }
+    },
+    {
+      "id": "callback-success",
+      "name": "Callback Success",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        80
+      ],
+      "parameters": {
+        "url": "={{ $('Normalize Video Payload').first().json.callbackUrl }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jobId: $('Normalize Video Payload').first().json.jobId, status: $json.status || 'waiting_review', stage: $json.stage || 'video_generated', progress: $json.progress || 90, aiProvider: $json.aiProvider || $json.provider || 'free-local', result: $json.result || $json, video: ($json.result && $json.result.videoUrl) ? { url:$json.result.videoUrl, model:$json.result.model || '', provider:$json.result.provider || $json.aiProvider || 'free-local' } : undefined, warnings: ($json.result && $json.result.warnings) || $json.warnings || [] }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Normalize Video Payload').first().json.siteApiToken ? 'Bearer ' + $('Normalize Video Payload').first().json.siteApiToken : '' }}"
+            },
+            {
+              "name": "x-n8n-secret",
+              "value": "={{ $('Normalize Video Payload').first().json.n8nSecret }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      }
+    },
+    {
+      "id": "return-final",
+      "name": "Return Final Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1340,
+        80
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok:true, jobId:$('Normalize Video Payload').first().json.jobId, status:$json.status || 'accepted', stage:$json.stage || 'video_generated', provider:$json.aiProvider || 'free-local', callback:true, result:$json.result || $json }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "video-return-accepted-202",
+      "name": "Return Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        1232,
+        256
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok:true, jobId:$('Normalize Video Payload').first().json.jobId, status:'accepted', stage:'accepted_by_n8n', callback:true }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "typeVersion": 1.1
+    }
+  ],
+  "connections": {
+    "Receive Approved Video Job": {
+      "main": [
+        [
+          {
+            "node": "Normalize Video Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Video Payload": {
+      "main": [
+        [
+          {
+            "node": "Validate Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Secret": {
+      "main": [
+        [
+          {
+            "node": "Validate Approved Script",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Auth Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Approved Script": {
+      "main": [
+        [
+          {
+            "node": "Return Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Hybrid Video Mode": {
+      "main": [
+        [
+          {
+            "node": "Submit Premium Runway Job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Free Video Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Submit Premium Runway Job": {
+      "main": [
+        [
+          {
+            "node": "Package Premium Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Package Premium Result": {
+      "main": [
+        [
+          {
+            "node": "Callback Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Free Video Fallback": {
+      "main": [
+        [
+          {
+            "node": "Callback Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Callback Success": {
+      "main": [
+        [
+          {
+            "node": "Return Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Return Accepted": {
+      "main": [
+        [
+          {
+            "node": "Route Hybrid Video Mode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}

@@ -1,0 +1,43 @@
+version: "3.9"
+
+services:
+  app:
+    build: .
+    env_file:
+      - .env
+    environment:
+      - DEBUG=false
+      - HOST=0.0.0.0
+      - PORT=8000
+      - N8N_VIDEO_WEBHOOK_URL=https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-video-job
+      - N8N_NEWSROOM_WEBHOOK_URL=https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-newsroom-job
+      - N8N_BLOG_FACTORY_WEBHOOK_URL=https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-blog-factory-job
+      - N8N_SOCIAL_PUBLISH_WEBHOOK_URL=https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-social-publish-job
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+    environment:
+      SOCIAL_NEST_HOST: "socialnest.84.22.151.30.nip.io"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

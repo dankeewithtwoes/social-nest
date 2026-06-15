@@ -1,26 +1,45 @@
-"""Integrations (Zapier/Make/n8n) — webhook management."""
+"""Webhook integrations for Zapier, Make, n8n, and custom receivers."""
+
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException
+from httpx import HTTPError
 
-from app.models.features import CreateWebhookRequest, Webhook, WebhookEvent, WebhookLog
+from app.models.features import CreateWebhookRequest, Webhook, WebhookEvent
+from app.services.http_client import get_http_client
 from app.store.store import store
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 
 
+def _validate_webhook_url(url: str) -> None:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(400, "Webhook URL must be an http(s) URL")
+
+
+def _signature(secret: str, payload: dict[str, Any]) -> str:
+    body = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
+
+
 @router.get("/webhooks")
-async def list_webhooks():
-    hooks = sorted(store.webhooks.values(), key=lambda w: w.created_at, reverse=True)
-    return {"webhooks": [w.model_dump() for w in hooks]}
+async def list_webhooks() -> dict[str, Any]:
+    hooks = sorted(store.webhooks.values(), key=lambda webhook: webhook.created_at, reverse=True)
+    return {"webhooks": [webhook.model_dump() for webhook in hooks]}
 
 
 @router.post("/webhooks")
-async def create_webhook(req: CreateWebhookRequest):
+async def create_webhook(req: CreateWebhookRequest) -> dict[str, Any]:
+    _validate_webhook_url(req.url)
     webhook = Webhook(
         id=uuid.uuid4().hex[:12],
         name=req.name,
@@ -29,76 +48,100 @@ async def create_webhook(req: CreateWebhookRequest):
         secret=uuid.uuid4().hex,
     )
     store.webhooks[webhook.id] = webhook
-    store.save()
+    await store.save_async()
     return webhook.model_dump()
 
 
 @router.get("/webhooks/{webhook_id}")
-async def get_webhook(webhook_id: str):
-    wh = store.webhooks.get(webhook_id)
-    if not wh:
+async def get_webhook(webhook_id: str) -> dict[str, Any]:
+    webhook = store.webhooks.get(webhook_id)
+    if not webhook:
         raise HTTPException(404, "Webhook not found")
-    return wh.model_dump()
+    return webhook.model_dump()
 
 
 @router.patch("/webhooks/{webhook_id}")
 async def update_webhook(
     webhook_id: str,
-    name: Optional[str] = None,
-    url: Optional[str] = None,
-    events: Optional[list[WebhookEvent]] = None,
-    active: Optional[bool] = None,
-):
-    wh = store.webhooks.get(webhook_id)
-    if not wh:
+    name: str | None = None,
+    url: str | None = None,
+    events: list[WebhookEvent] | None = None,
+    active: bool | None = None,
+) -> dict[str, Any]:
+    webhook = store.webhooks.get(webhook_id)
+    if not webhook:
         raise HTTPException(404, "Webhook not found")
     if name is not None:
-        wh.name = name
+        webhook.name = name
     if url is not None:
-        wh.url = url
+        _validate_webhook_url(url)
+        webhook.url = url
     if events is not None:
-        wh.events = events
+        webhook.events = events
     if active is not None:
-        wh.active = active
-    store.save()
-    return wh.model_dump()
+        webhook.active = active
+    await store.save_async()
+    return webhook.model_dump()
 
 
 @router.delete("/webhooks/{webhook_id}")
-async def delete_webhook(webhook_id: str):
+async def delete_webhook(webhook_id: str) -> dict[str, Any]:
     if webhook_id not in store.webhooks:
         raise HTTPException(404, "Webhook not found")
     store.webhooks.pop(webhook_id)
-    store.save()
+    await store.save_async()
     return {"ok": True}
 
 
 @router.post("/webhooks/{webhook_id}/test")
-async def test_webhook(webhook_id: str):
-    """Send a test payload to the webhook URL (mock)."""
-    wh = store.webhooks.get(webhook_id)
-    if not wh:
+async def test_webhook(webhook_id: str) -> dict[str, Any]:
+    """Deliver a real signed test payload to the webhook URL."""
+    webhook = store.webhooks.get(webhook_id)
+    if not webhook:
         raise HTTPException(404, "Webhook not found")
+    if not webhook.active:
+        raise HTTPException(409, "Webhook is disabled")
+    _validate_webhook_url(webhook.url)
 
-    wh.last_triggered_at = datetime.now()
-    wh.trigger_count += 1
-    store.save()
+    payload = {
+        "event": "test",
+        "timestamp": datetime.now().isoformat(),
+        "webhook_id": webhook.id,
+        "data": {
+            "message": "This is a test webhook delivery from Social Nest",
+            "source": "social_nest",
+        },
+    }
+    secret = webhook.secret or ""
+    headers = {
+        "Content-Type": "application/json",
+        "X-Social-Nest-Event": "test",
+        "X-Social-Nest-Signature": _signature(secret, payload),
+    }
+
+    try:
+        response = await get_http_client().post(webhook.url, json=payload, headers=headers)
+    except HTTPError as exc:
+        raise HTTPException(502, f"Webhook delivery failed: {exc}") from exc
+
+    webhook.last_triggered_at = datetime.now()
+    webhook.trigger_count += 1
+    await store.save_async()
 
     return {
-        "ok": True,
-        "webhook_id": wh.id,
-        "url": wh.url,
-        "test_payload": {
-            "event": "test",
-            "timestamp": datetime.now().isoformat(),
-            "data": {"message": "This is a test webhook delivery from Social Post Manager"},
+        "ok": 200 <= response.status_code < 300,
+        "webhook_id": webhook.id,
+        "url": webhook.url,
+        "test_payload": payload,
+        "delivery": {
+            "status_code": response.status_code,
+            "response_body": response.text[:500],
         },
-        "note": "Stub: in production, this will make a real HTTP POST to the webhook URL",
     }
 
 
 @router.get("/available")
-async def list_available_integrations():
+async def list_available_integrations() -> dict[str, Any]:
     """List available integration platforms."""
     return {
         "integrations": [
@@ -111,7 +154,7 @@ async def list_available_integrations():
             },
             {
                 "id": "make",
-                "name": "Make (Integromat)",
+                "name": "Make",
                 "description": "Visual automation platform",
                 "status": "available",
                 "setup_type": "webhook",
@@ -126,24 +169,24 @@ async def list_available_integrations():
             {
                 "id": "amocrm",
                 "name": "AmoCRM",
-                "description": "CRM integration",
-                "status": "planned",
+                "description": "CRM integration requires OAuth app credentials",
+                "status": "requires_service_credentials",
                 "setup_type": "oauth",
             },
             {
                 "id": "bitrix24",
                 "name": "Bitrix24",
-                "description": "CRM & project management",
-                "status": "planned",
+                "description": "CRM integration requires Bitrix24 OAuth credentials",
+                "status": "requires_service_credentials",
                 "setup_type": "oauth",
             },
             {
                 "id": "google_sheets",
                 "name": "Google Sheets",
-                "description": "Sync posts with spreadsheets",
-                "status": "planned",
+                "description": "Spreadsheet sync requires Google OAuth credentials",
+                "status": "requires_service_credentials",
                 "setup_type": "oauth",
             },
         ],
-        "events": [e.value for e in WebhookEvent],
+        "events": [event.value for event in WebhookEvent],
     }

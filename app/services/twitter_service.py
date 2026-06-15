@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import base64
-from typing import Optional
-
-import httpx
+from typing import Any
 
 from app.config import TWITTER_CLIENT_ID, TWITTER_CLIENT_SECRET
+from app.services.http_client import get_http_client
 from app.utils.pkce import PkceStore, generate_pkce
 
 # X API v2 endpoints
@@ -44,102 +43,105 @@ def get_oauth_url() -> tuple[str, str]:
     return url, state
 
 
-def get_code_verifier(state: str) -> Optional[str]:
+def get_code_verifier(state: str) -> str | None:
     """Pop code_verifier for the given state (one-time use)."""
     return _pkce_store.pop(state)
 
 
-async def exchange_code(code: str, code_verifier: str) -> dict:
+async def exchange_code(code: str, code_verifier: str) -> dict[str, Any]:
     """Exchange authorization code for access + refresh tokens."""
+    _secret = TWITTER_CLIENT_SECRET.get_secret_value() if TWITTER_CLIENT_SECRET else ""
     auth = base64.b64encode(
-        f"{TWITTER_CLIENT_ID}:{TWITTER_CLIENT_SECRET}".encode()
+        f"{TWITTER_CLIENT_ID}:{_secret}".encode()
     ).decode()
 
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(
-            OAUTH_TOKEN,
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": REDIRECT_URI,
-                "code_verifier": code_verifier,
-            },
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Authorization": f"Basic {auth}",
-            },
-        )
+    client = get_http_client()
+    r = await client.post(
+        OAUTH_TOKEN,
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": REDIRECT_URI,
+            "code_verifier": code_verifier,
+        },
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Authorization": f"Basic {auth}",
+        },
+    )
     return r.json()
 
 
-async def refresh_token(refresh_tok: str) -> dict:
+async def refresh_token(refresh_tok: str) -> dict[str, Any]:
     """Refresh an expired access token using the refresh token."""
+    _secret = TWITTER_CLIENT_SECRET.get_secret_value() if TWITTER_CLIENT_SECRET else ""
     auth = base64.b64encode(
-        f"{TWITTER_CLIENT_ID}:{TWITTER_CLIENT_SECRET}".encode()
+        f"{TWITTER_CLIENT_ID}:{_secret}".encode()
     ).decode()
 
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(
-            OAUTH_TOKEN,
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_tok,
-            },
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Authorization": f"Basic {auth}",
-            },
-        )
+    client = get_http_client()
+    r = await client.post(
+        OAUTH_TOKEN,
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_tok,
+        },
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Authorization": f"Basic {auth}",
+        },
+    )
     return r.json()
 
 
 async def revoke_token(token: str) -> bool:
     """Revoke an access or refresh token."""
+    _secret = TWITTER_CLIENT_SECRET.get_secret_value() if TWITTER_CLIENT_SECRET else ""
     auth = base64.b64encode(
-        f"{TWITTER_CLIENT_ID}:{TWITTER_CLIENT_SECRET}".encode()
+        f"{TWITTER_CLIENT_ID}:{_secret}".encode()
     ).decode()
 
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.post(
-            OAUTH_REVOKE,
-            data={"token": token},
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Authorization": f"Basic {auth}",
-            },
-        )
+    client = get_http_client()
+    r = await client.post(
+        OAUTH_REVOKE,
+        data={"token": token},
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Authorization": f"Basic {auth}",
+        },
+    )
     return r.status_code == 200
 
 
-async def get_me(access_token: str) -> dict:
+async def get_me(access_token: str) -> dict[str, Any]:
     """Get authenticated user info (id, name, username, profile_image_url)."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.get(
-            f"{X_API}/users/me",
-            params={"user.fields": "id,name,username,profile_image_url"},
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{X_API}/users/me",
+        params={"user.fields": "id,name,username,profile_image_url"},
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
     data = r.json()
     if "errors" in data:
         return {"error": data["errors"][0].get("message", str(data["errors"]))}
     return data.get("data", {})
 
 
-async def post_tweet(access_token: str, text: str) -> dict:
+async def post_tweet(access_token: str, text: str) -> dict[str, Any]:
     """Create a tweet (text-only).
 
     X API v2: POST /2/tweets
     Max 280 characters.
     """
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(
-            f"{X_API}/tweets",
-            json={"text": text},
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json",
-            },
-        )
+    client = get_http_client()
+    r = await client.post(
+        f"{X_API}/tweets",
+        json={"text": text},
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+    )
     data = r.json()
     if "errors" in data:
         return {"error": data["errors"][0].get("message", str(data["errors"]))}
@@ -150,24 +152,24 @@ async def post_tweet(access_token: str, text: str) -> dict:
 
 async def post_tweet_with_media(
     access_token: str, text: str, media_ids: list[str]
-) -> dict:
+) -> dict[str, Any]:
     """Create a tweet with media attachments.
 
     media_ids should be obtained via the v1.1 media upload endpoint first.
     """
-    payload: dict = {"text": text}
+    payload: dict[str, Any] = {"text": text}
     if media_ids:
         payload["media"] = {"media_ids": media_ids}
 
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(
-            f"{X_API}/tweets",
-            json=payload,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json",
-            },
-        )
+    client = get_http_client()
+    r = await client.post(
+        f"{X_API}/tweets",
+        json=payload,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+    )
     data = r.json()
     if "errors" in data:
         return {"error": data["errors"][0].get("message", str(data["errors"]))}
@@ -178,23 +180,23 @@ async def post_tweet_with_media(
 
 async def delete_tweet(access_token: str, tweet_id: str) -> bool:
     """Delete a tweet by ID."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.delete(
-            f"{X_API}/tweets/{tweet_id}",
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
+    client = get_http_client()
+    r = await client.delete(
+        f"{X_API}/tweets/{tweet_id}",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
     data = r.json()
     return data.get("data", {}).get("deleted", False)
 
 
-async def get_tweet(access_token: str, tweet_id: str) -> dict:
+async def get_tweet(access_token: str, tweet_id: str) -> dict[str, Any]:
     """Get tweet details (for analytics)."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.get(
-            f"{X_API}/tweets/{tweet_id}",
-            params={"tweet.fields": "public_metrics,created_at"},
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
+    client = get_http_client()
+    r = await client.get(
+        f"{X_API}/tweets/{tweet_id}",
+        params={"tweet.fields": "public_metrics,created_at"},
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
     data = r.json()
     if "errors" in data:
         return {"error": data["errors"][0].get("message", str(data["errors"]))}

@@ -5,14 +5,16 @@ import logging
 import random
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app.config import AI_MOCK, GROQ_API_KEY, GEMINI_API_KEY
+from app.config import AI_MOCK
 from app.models.enums import Platform
 from app.models.features import (
-    CreateHashtagSetRequest, HashtagRecommendation, HashtagSet,
+    CreateHashtagSetRequest,
+    HashtagRecommendation,
+    HashtagSet,
 )
 from app.store.store import store
 
@@ -44,7 +46,7 @@ def _new_id() -> str:
 
 
 @router.get("/sets")
-async def list_hashtag_sets(category: Optional[str] = None):
+async def list_hashtag_sets(category: str | None = None) -> Any:
     sets = list(store.hashtag_sets.values())
     if category:
         sets = [s for s in sets if s.category == category]
@@ -52,7 +54,7 @@ async def list_hashtag_sets(category: Optional[str] = None):
 
 
 @router.post("/sets")
-async def create_hashtag_set(req: CreateHashtagSetRequest):
+async def create_hashtag_set(req: CreateHashtagSetRequest) -> Any:
     hs = HashtagSet(
         id=_new_id(),
         name=req.name,
@@ -61,12 +63,12 @@ async def create_hashtag_set(req: CreateHashtagSetRequest):
         platforms=req.platforms,
     )
     store.hashtag_sets[hs.id] = hs
-    store.save()
+    await store.save_async()
     return hs.model_dump()
 
 
 @router.get("/sets/{set_id}")
-async def get_hashtag_set(set_id: str):
+async def get_hashtag_set(set_id: str) -> Any:
     hs = store.hashtag_sets.get(set_id)
     if not hs:
         raise HTTPException(404, "Hashtag set not found")
@@ -74,7 +76,7 @@ async def get_hashtag_set(set_id: str):
 
 
 @router.patch("/sets/{set_id}")
-async def update_hashtag_set(set_id: str, name: Optional[str] = None, tags: Optional[list[str]] = None, category: Optional[str] = None):
+async def update_hashtag_set(set_id: str, name: str | None = None, tags: list[str] | None = None, category: str | None = None) -> Any:
     hs = store.hashtag_sets.get(set_id)
     if not hs:
         raise HTTPException(404, "Hashtag set not found")
@@ -85,16 +87,16 @@ async def update_hashtag_set(set_id: str, name: Optional[str] = None, tags: Opti
     if category is not None:
         hs.category = category
     hs.updated_at = datetime.now()
-    store.save()
+    await store.save_async()
     return hs.model_dump()
 
 
 @router.delete("/sets/{set_id}")
-async def delete_hashtag_set(set_id: str):
+async def delete_hashtag_set(set_id: str) -> Any:
     if set_id not in store.hashtag_sets:
         raise HTTPException(404, "Hashtag set not found")
     store.hashtag_sets.pop(set_id)
-    store.save()
+    await store.save_async()
     return {"ok": True}
 
 
@@ -103,14 +105,14 @@ async def recommend_hashtags(
     text: str,
     platform: Platform = Platform.INSTAGRAM,
     count: int = Query(10, le=30),
-):
+) -> Any:
     """AI-powered hashtag recommendations based on post text."""
     limit = PLATFORM_HASHTAG_LIMITS.get(platform, 10)
     count = min(count, limit)
 
-    if not AI_MOCK and (GROQ_API_KEY or GEMINI_API_KEY):
+    if not AI_MOCK:
         try:
-            from app.services.ai_service import _call_groq, _call_gemini, _parse_json
+            from app.services.ai_service import _call_llm, _parse_json
             prompt = f"""Проанализируй текст и подбери {count} релевантных хештегов для {platform.value}.
 
 Текст: {text}
@@ -118,7 +120,7 @@ async def recommend_hashtags(
 Для каждого хештега оцени релевантность от 0.5 до 1.0.
 Верни JSON: {{"recommendations": [{{"tag": "#хештег", "relevance": 0.9}}]}}"""
 
-            raw = await _call_groq(prompt) or await _call_gemini(prompt)
+            raw = await _call_llm(prompt)
             parsed = _parse_json(raw) if raw else None
 
             if parsed and "recommendations" in parsed:
@@ -165,7 +167,7 @@ async def recommend_hashtags(
 
 
 @router.get("/analytics")
-async def hashtag_analytics():
+async def hashtag_analytics() -> Any:
     """Get analytics for saved hashtag sets (mock data)."""
     results = []
     for hs in store.hashtag_sets.values():
@@ -182,7 +184,7 @@ async def hashtag_analytics():
 
 
 @router.get("/categories")
-async def list_categories():
+async def list_categories() -> Any:
     """List all available hashtag categories."""
     cats = set()
     for hs in store.hashtag_sets.values():

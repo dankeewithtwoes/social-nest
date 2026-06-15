@@ -3,10 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Optional
 
 from pydantic import BaseModel, Field
-
 
 # ── Enums ─────────────────────────────────────────────────────
 
@@ -50,7 +48,7 @@ class AvatarStyle(str, Enum):
 # ── Requests ──────────────────────────────────────────────────
 
 class StudioTextRequest(BaseModel):
-    """Generate text/script with Qwen."""
+    """Generate text/script with OpenRouter."""
     prompt: str
     type: str = "script"  # script, caption, voiceover, description
     language: str = "ru"
@@ -58,11 +56,13 @@ class StudioTextRequest(BaseModel):
 
 
 class StudioImageRequest(BaseModel):
-    """Generate image with FLUX."""
+    """Generate image with OpenRouter-assisted local rendering."""
     prompt: str
     style: str = "photo"
     width: int = 1024
     height: int = 1024
+    setting_instructions: list[str] = Field(default_factory=list)
+    custom_ai_wishes: str | None = Field(default=None, max_length=4000)
 
 
 class StudioVoiceRequest(BaseModel):
@@ -110,10 +110,10 @@ class GeneratedAsset(BaseModel):
     """A single generated asset (image, audio, etc.)."""
     id: str
     type: str  # text, image, voice, music, sound, avatar
-    url: Optional[str] = None
-    content: Optional[str] = None  # for text assets
+    url: str | None = None
+    content: str | None = None  # for text assets
     prompt: str = ""
-    duration_seconds: Optional[float] = None
+    duration_seconds: float | None = None
     created_at: datetime = Field(default_factory=datetime.now)
 
 
@@ -121,8 +121,8 @@ class VideoScene(BaseModel):
     """A scene in the video project."""
     index: int
     text: str = ""
-    image_url: Optional[str] = None
-    voice_url: Optional[str] = None
+    image_url: str | None = None
+    voice_url: str | None = None
     duration_seconds: float = 5.0
 
 
@@ -134,11 +134,11 @@ class VideoProject(BaseModel):
     status: VideoStatus = VideoStatus.DRAFT
     style: str = "social_reel"
     scenes: list[VideoScene] = Field(default_factory=list)
-    script: Optional[str] = None
-    music_url: Optional[str] = None
-    avatar_url: Optional[str] = None
-    video_url: Optional[str] = None
+    script: str | None = None
+    music_url: str | None = None
+    avatar_url: str | None = None
+    video_url: str | None = None
     assets: list[GeneratedAsset] = Field(default_factory=list)
-    error: Optional[str] = None
+    error: str | None = None
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)

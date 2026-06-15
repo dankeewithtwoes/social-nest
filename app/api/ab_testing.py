@@ -4,11 +4,10 @@ from __future__ import annotations
 import random
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from app.models.enums import Platform
 from app.models.features import ABTest, ABTestStatus, ABVariant, CreateABTestRequest
 from app.store.store import store
 
@@ -18,7 +17,7 @@ _LABELS = ["A", "B", "C", "D"]
 
 
 @router.get("/")
-async def list_tests(status: Optional[ABTestStatus] = None):
+async def list_tests(status: ABTestStatus | None = None) -> Any:
     tests = list(store.ab_tests.values())
     if status:
         tests = [t for t in tests if t.status == status]
@@ -27,7 +26,7 @@ async def list_tests(status: Optional[ABTestStatus] = None):
 
 
 @router.post("/")
-async def create_test(req: CreateABTestRequest):
+async def create_test(req: CreateABTestRequest) -> Any:
     if len(req.variants) < 2:
         raise HTTPException(400, "At least 2 variants required")
     if len(req.variants) > 4:
@@ -49,12 +48,12 @@ async def create_test(req: CreateABTestRequest):
         variants=variants,
     )
     store.ab_tests[test.id] = test
-    store.save()
+    await store.save_async()
     return test.model_dump()
 
 
 @router.get("/{test_id}")
-async def get_test(test_id: str):
+async def get_test(test_id: str) -> Any:
     test = store.ab_tests.get(test_id)
     if not test:
         raise HTTPException(404, "Test not found")
@@ -62,7 +61,7 @@ async def get_test(test_id: str):
 
 
 @router.post("/{test_id}/results")
-async def generate_results(test_id: str):
+async def generate_results(test_id: str) -> Any:
     """Generate mock results for the A/B test variants."""
     test = store.ab_tests.get(test_id)
     if not test:
@@ -71,7 +70,7 @@ async def generate_results(test_id: str):
     best_score = 0
     winner_id = None
     for variant in test.variants:
-        metrics = {
+        metrics: dict[str, Any] = {
             "likes": random.randint(10, 200),
             "comments": random.randint(2, 50),
             "shares": random.randint(1, 30),
@@ -89,7 +88,7 @@ async def generate_results(test_id: str):
     test.winner_id = winner_id
     test.status = ABTestStatus.COMPLETED
     test.completed_at = datetime.now()
-    store.save()
+    await store.save_async()
 
     return {
         "test": test.model_dump(),
@@ -99,19 +98,19 @@ async def generate_results(test_id: str):
 
 
 @router.post("/{test_id}/cancel")
-async def cancel_test(test_id: str):
+async def cancel_test(test_id: str) -> Any:
     test = store.ab_tests.get(test_id)
     if not test:
         raise HTTPException(404, "Test not found")
     test.status = ABTestStatus.CANCELLED
-    store.save()
+    await store.save_async()
     return {"ok": True}
 
 
 @router.delete("/{test_id}")
-async def delete_test(test_id: str):
+async def delete_test(test_id: str) -> Any:
     if test_id not in store.ab_tests:
         raise HTTPException(404, "Test not found")
     store.ab_tests.pop(test_id)
-    store.save()
+    await store.save_async()
     return {"ok": True}

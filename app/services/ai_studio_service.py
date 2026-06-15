@@ -1,14 +1,15 @@
 """AI Studio Service — multi-modal AI content creation.
 
 Uses:
-- Text:   Groq (llama-3.3-70b) with Gemini fallback
-- Image:  HuggingFace FLUX.1-schnell (via router.huggingface.co)
+- Text:   OpenRouter free model candidates
+- Image:  Hugging Face FLUX.1-schnell with local fallback
 - Voice:  Google Translate TTS (free, no API key)
 - Music:  Generated procedurally (simple ambient tones)
 - Sound:  Generated procedurally (simple effects)
-- Avatar: FLUX.1-schnell (with portrait prompts)
+- Avatar: Hugging Face FLUX.1-schnell with local fallback
 - Video:  Composed from above assets
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -30,7 +31,19 @@ from urllib.parse import quote
 
 import httpx
 
-from app.config import AI_MOCK, BASE_DIR, GEMINI_API_KEY, GROQ_API_KEY
+from app.config import AI_MOCK, BASE_DIR
+from app.constants.ai_setting_presets import (
+    build_ai_settings_prompt_block,
+    build_selected_ai_setting_instructions,
+)
+from app.constants.huggingface_models import (
+    HF_IMAGE_ENDPOINT,
+    HF_IMAGE_GENERATION_MODEL,
+    HF_IMAGE_PROVIDER,
+)
+from app.constants.openrouter_models import (
+    OPENROUTER_BEST_FREE_MODEL,
+)
 from app.models.ai_studio import (
     AvatarStyle,
     GeneratedAsset,
@@ -47,6 +60,9 @@ from app.models.ai_studio import (
     VideoStatus,
     VoiceLanguage,
 )
+from app.services.ai_http import ai_request
+from app.services.ai_request_builder import build_chat_payload
+from app.services.http_client import get_http_client
 from app.store.store import get_store
 
 logger = logging.getLogger(__name__)
@@ -61,25 +77,13 @@ STUDIO_DIR.mkdir(parents=True, exist_ok=True)
 STUDIO_TMP_DIR = STUDIO_DIR / "tmp"
 STUDIO_TMP_DIR.mkdir(exist_ok=True)
 
-HF_BASE = "https://router.huggingface.co/hf-inference/models"
-
-_client: httpx.AsyncClient | None = None
-
 
 def _get_client() -> httpx.AsyncClient:
-    global _client
-    if _client is None or _client.is_closed:
-        _client = httpx.AsyncClient(timeout=120.0)
-    return _client
+    return get_http_client()
 
 
 def _new_id() -> str:
     return uuid.uuid4().hex[:12]
-
-
-def _hf_headers() -> dict[str, str]:
-    token = get_store().get_ai_token("hf_api_token")
-    return {"Authorization": f"Bearer {token}"} if token else {}
 
 
 def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
@@ -99,12 +103,7 @@ def _solid_color_png(width: int, height: int, rgb: tuple[int, int, int]) -> byte
     compressed = zlib.compress(raw, level=9)
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)  # RGB8
 
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + _png_chunk(b"IHDR", ihdr)
-        + _png_chunk(b"IDAT", compressed)
-        + _png_chunk(b"IEND", b"")
-    )
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", compressed) + _png_chunk(b"IEND", b"")
 
 
 def _save_placeholder_image(
@@ -123,81 +122,156 @@ def _save_placeholder_image(
 
 # ── LLM helpers ──────────────────────────────────────────────
 
-async def _call_groq(prompt: str, system: str = "") -> str | None:
-    """Call Groq API for text generation."""
-    if not GROQ_API_KEY:
+_HF_MAX_DIMENSION = 1024
+_HF_IMAGE_CONTENT_TYPES = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+}
+
+
+def _bounded_hf_dimension(value: int) -> int:
+    """Clamp requested HF dimensions to provider-friendly values."""
+    return max(256, min(_HF_MAX_DIMENSION, int(value)))
+
+
+def _image_extension_from_content_type(content_type: str | None) -> str:
+    """Return a safe image extension for an HF response content type."""
+    normalized = (content_type or "").split(";")[0].strip().lower()
+    return _HF_IMAGE_CONTENT_TYPES.get(normalized, ".png")
+
+
+async def _save_hf_flux_image(
+    *,
+    prompt: str,
+    subdir: str,
+    width: int,
+    height: int,
+    asset_id: str,
+) -> str | None:
+    """Generate and save a Studio image through HF FLUX.1-schnell."""
+    hf_token = get_store().get_ai_token("hf_api_token")
+    if not hf_token:
         return None
+
     try:
-        client = _get_client()
-        messages = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
-        resp = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-            json={
-                "model": "llama-3.3-70b-versatile",
-                "messages": messages,
-                "temperature": 0.8,
-                "max_tokens": 4096,
+        resp = await ai_request(
+            provider=HF_IMAGE_PROVIDER,
+            method="POST",
+            url=HF_IMAGE_ENDPOINT,
+            headers={
+                "Authorization": f"Bearer {hf_token}",
+                "Accept": "image/png",
             },
+            json_data={
+                "inputs": prompt.strip(),
+                "parameters": {
+                    "width": _bounded_hf_dimension(width),
+                    "height": _bounded_hf_dimension(height),
+                    "num_inference_steps": 4,
+                },
+            },
+            request_timeout=120.0,
+            max_attempts=2,
         )
-        resp.raise_for_status()
-        data = resp.json()
-        return data["choices"][0]["message"]["content"]
-    except Exception as e:
-        logger.error(f"Groq API error: {e}")
+        if not resp.content:
+            logger.warning("AI Studio HF image generation returned empty body")
+            return None
+        extension = _image_extension_from_content_type(resp.headers.get("content-type"))
+        filename = f"{asset_id}{extension}"
+        directory = STUDIO_DIR / subdir
+        directory.mkdir(parents=True, exist_ok=True)
+        filepath = directory / filename
+        await asyncio.to_thread(filepath.write_bytes, resp.content)
+        return f"/api/v1/ai-studio/files/{subdir}/{filename}"
+    except Exception as exc:
+        logger.warning(
+            "AI Studio HF image generation unavailable model=%s type=%s",
+            HF_IMAGE_GENERATION_MODEL,
+            type(exc).__name__,
+        )
         return None
+
+
+def _openrouter_models() -> list[str]:
+    """Return the project-pinned best free OpenRouter model."""
+    return [OPENROUTER_BEST_FREE_MODEL]
+
+
+async def _call_openrouter(prompt: str, system: str = "") -> str | None:
+    """Call OpenRouter chat completions for AI Studio text assets."""
+    api_key = get_store().get_ai_token("openrouter_api_key")
+    if not api_key:
+        logger.warning("OPENROUTER_API_KEY not set, using AI Studio fallback")
+        return None
+
+    system_prompt = system or "You are a professional social-video scriptwriter. Return useful production-ready content."
+    for model in _openrouter_models():
+        try:
+            payload = build_chat_payload(
+                model=model,
+                prompt=prompt,
+                request_type="posts",
+                system_prompt=system_prompt,
+                max_tokens=4096,
+            )
+            resp = await ai_request(
+                provider="openrouter",
+                method="POST",
+                url="https://openrouter.ai/api/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "HTTP-Referer": "https://socialnest.84.22.151.30.nip.io",
+                    "X-Title": "Social Nest AI Studio",
+                },
+                json_data=payload,
+                max_attempts=3,
+            )
+            data = resp.json()
+            return data["choices"][0]["message"]["content"]
+        except Exception:
+            logger.warning("AI Studio OpenRouter free model failed model=%s", model)
+    return None
+
+
+async def _call_groq(prompt: str, system: str = "") -> str | None:
+    """Compatibility wrapper routed through OpenRouter."""
+    logger.info("Legacy AI Studio Groq helper routed through OpenRouter")
+    return await _call_openrouter(prompt, system)
 
 
 async def _call_gemini(prompt: str) -> str | None:
-    """Call Gemini API as fallback."""
-    if not GEMINI_API_KEY:
-        return None
-    try:
-        client = _get_client()
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
-        resp = await client.post(url, json={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.8, "maxOutputTokens": 4096},
-        })
-        if resp.status_code == 429:
-            return None
-        resp.raise_for_status()
-        data = resp.json()
-        return data["candidates"][0]["content"]["parts"][0]["text"]
-    except Exception as e:
-        logger.error(f"Gemini API error: {e}")
-        return None
+    """Compatibility wrapper routed through OpenRouter."""
+    logger.info("Legacy AI Studio Gemini helper routed through OpenRouter")
+    return await _call_openrouter(prompt)
 
 
 async def _call_llm(prompt: str, system: str = "") -> str | None:
-    """Try Groq first, fallback to Gemini."""
-    result = await _call_groq(prompt, system)
-    if result:
-        return result
-    full = f"{system}\n\n{prompt}" if system else prompt
-    return await _call_gemini(full)
+    """Call OpenRouter for AI Studio text generation."""
+    return await _call_openrouter(prompt, system)
 
 
-# ── 1. TEXT (Groq/Gemini) ────────────────────────────────────
+# ── 1. TEXT (OpenRouter) ──────────────────────────────────────
+
 
 async def generate_text(req: StudioTextRequest) -> GeneratedAsset:
-    """Generate text/script using Groq (llama) or Gemini."""
+    """Generate text/script using OpenRouter or local fallback."""
     asset_id = _new_id()
 
     if AI_MOCK:
         return GeneratedAsset(
-            id=asset_id, type="text", content=_mock_script(req.prompt, req.type),
+            id=asset_id,
+            type="text",
+            content=_mock_script(req.prompt, req.type),
             prompt=req.prompt,
         )
 
     type_instructions = {
-        "script": "Напиши сценарий для короткого видео (reels/shorts). Раздели на сцены с описанием визуала и текстом для озвучки. Формат JSON: {\"title\": \"...\", \"scenes\": [{\"visual\": \"...\", \"voiceover\": \"...\", \"duration\": 5}]}",
-        "caption": "Напиши привлекательную подпись для поста в соцсетях. Формат JSON: {\"caption\": \"...\", \"hashtags\": [...]}",
-        "voiceover": "Напиши текст для озвучки видео. Текст должен быть естественным для чтения вслух. Формат JSON: {\"voiceover\": \"...\"}",
-        "description": "Напиши описание для видео/контента. Формат JSON: {\"description\": \"...\", \"tags\": [...]}",
+        "script": 'Напиши сценарий для короткого видео (reels/shorts). Раздели на сцены с описанием визуала и текстом для озвучки. Формат JSON: {"title": "...", "scenes": [{"visual": "...", "voiceover": "...", "duration": 5}]}',
+        "caption": 'Напиши привлекательную подпись для поста в соцсетях. Формат JSON: {"caption": "...", "hashtags": [...]}',
+        "voiceover": 'Напиши текст для озвучки видео. Текст должен быть естественным для чтения вслух. Формат JSON: {"voiceover": "..."}',
+        "description": 'Напиши описание для видео/контента. Формат JSON: {"description": "...", "tags": [...]}',
     }
 
     instruction = type_instructions.get(req.type, type_instructions["script"])
@@ -212,27 +286,19 @@ async def generate_text(req: StudioTextRequest) -> GeneratedAsset:
         logger.error(f"Text generation error: {e}")
 
     return GeneratedAsset(
-        id=asset_id, type="text", content=_mock_script(req.prompt, req.type),
+        id=asset_id,
+        type="text",
+        content=_mock_script(req.prompt, req.type),
         prompt=req.prompt,
     )
 
 
-# ── 2. IMAGE (FLUX) ──────────────────────────────────────────
+# ── 2. IMAGE (OpenRouter/local renderer) ──────────────────────
+
 
 async def generate_image(req: StudioImageRequest) -> GeneratedAsset:
-    """Generate image using FLUX.1-schnell via HuggingFace."""
+    """Create an AI Studio image asset through HF FLUX or local fallback."""
     asset_id = _new_id()
-
-    hf_token = get_store().get_ai_token("hf_api_token")
-    if AI_MOCK or not hf_token:
-        url = _save_placeholder_image(
-            asset_id=asset_id,
-            subdir="images",
-            width=req.width,
-            height=req.height,
-            rgb=(79, 70, 229),
-        )
-        return GeneratedAsset(id=asset_id, type="image", url=url, prompt=req.prompt)
 
     style_map = {
         "photo": "realistic photography, high quality, professional",
@@ -242,38 +308,29 @@ async def generate_image(req: StudioImageRequest) -> GeneratedAsset:
         "social": "social media visual, vibrant, eye-catching, modern",
     }
     style_suffix = style_map.get(req.style, style_map["social"])
-    full_prompt = f"{req.prompt}, {style_suffix}"
+    selected_instructions = build_selected_ai_setting_instructions([("image_style", req.style)])
+    enhanced_prompt = req.prompt.strip() + build_ai_settings_prompt_block(
+        [*selected_instructions, *req.setting_instructions],
+        req.custom_ai_wishes,
+    )
+    full_prompt = f"{enhanced_prompt}, {style_suffix}"
 
-    try:
-        client = _get_client()
-        resp = await client.post(
-            f"{HF_BASE}/black-forest-labs/FLUX.1-schnell",
-            headers=_hf_headers(),
-            json={
-                "inputs": full_prompt,
-                "parameters": {"width": min(req.width, 1024), "height": min(req.height, 1024)},
-            },
+    if not AI_MOCK:
+        url = await _save_hf_flux_image(
+            prompt=full_prompt,
+            subdir="images",
+            width=req.width,
+            height=req.height,
+            asset_id=asset_id,
         )
-        if resp.status_code == 503:
-            await asyncio.sleep(15)
-            resp = await client.post(
-                f"{HF_BASE}/black-forest-labs/FLUX.1-schnell",
-                headers=_hf_headers(),
-                json={
-                    "inputs": full_prompt,
-                    "parameters": {"width": min(req.width, 1024), "height": min(req.height, 1024)},
-                },
+        if url:
+            return GeneratedAsset(
+                id=asset_id,
+                type="image",
+                url=url,
+                content=f"Generated with {HF_IMAGE_GENERATION_MODEL} via Hugging Face.",
+                prompt=full_prompt,
             )
-        if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("image/"):
-            filename = f"{asset_id}.png"
-            filepath = STUDIO_DIR / "images" / filename
-            filepath.write_bytes(resp.content)
-            url = f"/api/v1/ai-studio/files/images/{filename}"
-            return GeneratedAsset(id=asset_id, type="image", url=url, prompt=req.prompt)
-        else:
-            logger.error(f"FLUX image error: {resp.status_code} {resp.text[:200]}")
-    except Exception as e:
-        logger.error(f"Image generation error: {e}")
 
     url = _save_placeholder_image(
         asset_id=asset_id,
@@ -282,10 +339,17 @@ async def generate_image(req: StudioImageRequest) -> GeneratedAsset:
         height=req.height,
         rgb=(79, 70, 229),
     )
-    return GeneratedAsset(id=asset_id, type="image", url=url, prompt=req.prompt)
+    return GeneratedAsset(
+        id=asset_id,
+        type="image",
+        url=url,
+        content="Image fallback used because Hugging Face image generation is not configured or unavailable.",
+        prompt=full_prompt,
+    )
 
 
 # ── 3. VOICE / TTS ───────────────────────────────────────────
+
 
 async def generate_voice(req: StudioVoiceRequest) -> GeneratedAsset:
     """Generate voiceover using Google Translate TTS (free)."""
@@ -293,8 +357,12 @@ async def generate_voice(req: StudioVoiceRequest) -> GeneratedAsset:
 
     if AI_MOCK:
         return GeneratedAsset(
-            id=asset_id, type="voice", url=None, prompt=req.text,
-            content="[Mock voiceover audio]", duration_seconds=len(req.text) / 15.0,
+            id=asset_id,
+            type="voice",
+            url=None,
+            prompt=req.text,
+            content="[Mock voiceover audio]",
+            duration_seconds=len(req.text) / 15.0,
         )
 
     lang = "ru" if req.language == VoiceLanguage.RU else "en"
@@ -308,9 +376,7 @@ async def generate_voice(req: StudioVoiceRequest) -> GeneratedAsset:
         for chunk in chunks:
             encoded = quote(chunk)
             tts_url = f"https://translate.google.com/translate_tts?ie=UTF-8&q={encoded}&tl={lang}&client=tw-ob"
-            resp = await client.get(tts_url, headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-            })
+            resp = await client.get(tts_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
             if resp.status_code == 200 and len(resp.content) > 100:
                 audio_parts.append(resp.content)
             else:
@@ -326,7 +392,10 @@ async def generate_voice(req: StudioVoiceRequest) -> GeneratedAsset:
             duration = len(combined) / 2000.0
             url = f"/api/v1/ai-studio/files/audio/{filename}"
             return GeneratedAsset(
-                id=asset_id, type="voice", url=url, prompt=req.text,
+                id=asset_id,
+                type="voice",
+                url=url,
+                prompt=req.text,
                 duration_seconds=duration,
             )
         else:
@@ -335,7 +404,10 @@ async def generate_voice(req: StudioVoiceRequest) -> GeneratedAsset:
         logger.error(f"Voice generation error: {e}")
 
     return GeneratedAsset(
-        id=asset_id, type="voice", url=None, prompt=req.text,
+        id=asset_id,
+        type="voice",
+        url=None,
+        prompt=req.text,
         content="[TTS generation failed]",
     )
 
@@ -385,19 +457,24 @@ def _split_text_for_tts(text: str, max_chars: int = 200) -> list[str]:
 
 # ── 4. MUSIC ─────────────────────────────────────────────────
 
+
 async def generate_music(req: StudioMusicRequest) -> GeneratedAsset:
     """Generate background music procedurally."""
     asset_id = _new_id()
 
     if AI_MOCK:
         return GeneratedAsset(
-            id=asset_id, type="music", url=None, prompt=req.prompt,
-            content="[Mock background music]", duration_seconds=float(req.duration_seconds),
+            id=asset_id,
+            type="music",
+            url=None,
+            prompt=req.prompt,
+            content="[Mock background music]",
+            duration_seconds=float(req.duration_seconds),
         )
 
     try:
         duration = min(req.duration_seconds, 30)
-        genre = req.genre.value if hasattr(req.genre, 'value') else str(req.genre)
+        genre = req.genre.value if hasattr(req.genre, "value") else str(req.genre)
         audio_data = _generate_ambient_music(duration, genre)
 
         filename = f"{asset_id}.wav"
@@ -405,13 +482,19 @@ async def generate_music(req: StudioMusicRequest) -> GeneratedAsset:
         filepath.write_bytes(audio_data)
         url = f"/api/v1/ai-studio/files/audio/{filename}"
         return GeneratedAsset(
-            id=asset_id, type="music", url=url, prompt=req.prompt,
+            id=asset_id,
+            type="music",
+            url=url,
+            prompt=req.prompt,
             duration_seconds=float(duration),
         )
     except Exception as e:
         logger.error(f"Music generation error: {e}")
         return GeneratedAsset(
-            id=asset_id, type="music", url=None, prompt=req.prompt,
+            id=asset_id,
+            type="music",
+            url=None,
+            prompt=req.prompt,
             content="[Music generation failed]",
         )
 
@@ -476,14 +559,19 @@ def _generate_ambient_music(duration: float, genre: str) -> bytes:
 
 # ── 5. SOUND EFFECTS ─────────────────────────────────────────
 
+
 async def generate_sound(req: StudioSoundRequest) -> GeneratedAsset:
     """Generate simple sound effects procedurally."""
     asset_id = _new_id()
 
     if AI_MOCK:
         return GeneratedAsset(
-            id=asset_id, type="sound", url=None, prompt=req.prompt,
-            content="[Mock sound effect]", duration_seconds=3.0,
+            id=asset_id,
+            type="sound",
+            url=None,
+            prompt=req.prompt,
+            content="[Mock sound effect]",
+            duration_seconds=3.0,
         )
 
     try:
@@ -494,7 +582,10 @@ async def generate_sound(req: StudioSoundRequest) -> GeneratedAsset:
         duration = _get_wav_duration(audio_data)
         url = f"/api/v1/ai-studio/files/audio/{filename}"
         return GeneratedAsset(
-            id=asset_id, type="sound", url=url, prompt=req.prompt,
+            id=asset_id,
+            type="sound",
+            url=url,
+            prompt=req.prompt,
             duration_seconds=duration,
         )
     except Exception as e:
@@ -654,8 +745,9 @@ def _samples_to_wav(samples: list[int], sr: int) -> bytes:
 
 # ── 6. AVATAR ─────────────────────────────────────────────────
 
+
 async def generate_avatar(req: StudioAvatarRequest) -> GeneratedAsset:
-    """Generate AI avatar using FLUX with portrait-optimized prompts."""
+    """Create an avatar image through HF FLUX or local fallback."""
     asset_id = _new_id()
 
     style_prompts = {
@@ -669,41 +761,22 @@ async def generate_avatar(req: StudioAvatarRequest) -> GeneratedAsset:
 
     full_prompt = f"{gender_hint.get(req.gender, 'person')}, {req.description}, {style_prompts.get(req.style, style_prompts[AvatarStyle.REALISTIC])}"
 
-    hf_token = get_store().get_ai_token("hf_api_token")
-    if AI_MOCK or not hf_token:
-        url = _save_placeholder_image(
-            asset_id=asset_id,
+    if not AI_MOCK:
+        url = await _save_hf_flux_image(
+            prompt=full_prompt,
             subdir="avatars",
             width=512,
             height=512,
-            rgb=(139, 92, 246),
+            asset_id=asset_id,
         )
-        return GeneratedAsset(id=asset_id, type="avatar", url=url, prompt=full_prompt)
-
-    try:
-        client = _get_client()
-        resp = await client.post(
-            f"{HF_BASE}/black-forest-labs/FLUX.1-schnell",
-            headers=_hf_headers(),
-            json={"inputs": full_prompt, "parameters": {"width": 512, "height": 512}},
-        )
-        if resp.status_code == 503:
-            await asyncio.sleep(15)
-            resp = await client.post(
-                f"{HF_BASE}/black-forest-labs/FLUX.1-schnell",
-                headers=_hf_headers(),
-                json={"inputs": full_prompt, "parameters": {"width": 512, "height": 512}},
+        if url:
+            return GeneratedAsset(
+                id=asset_id,
+                type="avatar",
+                url=url,
+                content=f"Generated with {HF_IMAGE_GENERATION_MODEL} via Hugging Face.",
+                prompt=full_prompt,
             )
-        if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("image/"):
-            filename = f"{asset_id}.png"
-            filepath = STUDIO_DIR / "avatars" / filename
-            filepath.write_bytes(resp.content)
-            url = f"/api/v1/ai-studio/files/avatars/{filename}"
-            return GeneratedAsset(id=asset_id, type="avatar", url=url, prompt=full_prompt)
-        else:
-            logger.error(f"Avatar generation error: {resp.status_code}")
-    except Exception as e:
-        logger.error(f"Avatar generation error: {e}")
 
     url = _save_placeholder_image(
         asset_id=asset_id,
@@ -712,10 +785,17 @@ async def generate_avatar(req: StudioAvatarRequest) -> GeneratedAsset:
         height=512,
         rgb=(139, 92, 246),
     )
-    return GeneratedAsset(id=asset_id, type="avatar", url=url, prompt=full_prompt)
+    return GeneratedAsset(
+        id=asset_id,
+        type="avatar",
+        url=url,
+        content="Avatar fallback used because Hugging Face image generation is not configured or unavailable.",
+        prompt=full_prompt,
+    )
 
 
 # ── VIDEO ASSEMBLY (ffmpeg) ───────────────────────────────────
+
 
 def _url_to_filepath(url: str | None) -> Path | None:
     if not url:
@@ -769,7 +849,7 @@ def _assemble_video(project: VideoProject) -> str | None:
             vw, vh = 1080, 1920
         else:
             vw, vh = 1920, 1080
-        # Cap to 1024 since FLUX generates max 1024
+        # Cap to 1024 to keep local rendering and video composition light.
         vw, vh = min(vw, 1024), min(vh, 1024)
         # Ensure even dimensions
         vw = vw if vw % 2 == 0 else vw - 1
@@ -790,31 +870,73 @@ def _assemble_video(project: VideoProject) -> str | None:
                 # Image + voice. Audio is padded to fixed scene duration to keep
                 # stream params compatible for concat.
                 cmd = [
-                    ffmpeg, "-y",
-                    "-loop", "1", "-i", str(img_path),
-                    "-i", str(voice_path),
-                    "-vf", f"scale={vw}:{vh}:force_original_aspect_ratio=decrease,pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2:black",
-                    "-af", "apad",
-                    "-r", "30",
-                    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-b:a", "128k",
-                    "-ar", "44100", "-ac", "2",
-                    "-movflags", "+faststart",
-                    "-t", str(dur),
+                    ffmpeg,
+                    "-y",
+                    "-loop",
+                    "1",
+                    "-i",
+                    str(img_path),
+                    "-i",
+                    str(voice_path),
+                    "-vf",
+                    f"scale={vw}:{vh}:force_original_aspect_ratio=decrease,pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2:black",
+                    "-af",
+                    "apad",
+                    "-r",
+                    "30",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "128k",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "2",
+                    "-movflags",
+                    "+faststart",
+                    "-t",
+                    str(dur),
                     scene_out,
                 ]
             else:
                 # Image only, silent
                 cmd = [
-                    ffmpeg, "-y",
-                    "-loop", "1", "-i", str(img_path),
-                    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
-                    "-vf", f"scale={vw}:{vh}:force_original_aspect_ratio=decrease,pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2:black",
-                    "-r", "30",
-                    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-ar", "44100", "-ac", "2",
-                    "-movflags", "+faststart",
-                    "-t", str(dur),
+                    ffmpeg,
+                    "-y",
+                    "-loop",
+                    "1",
+                    "-i",
+                    str(img_path),
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=44100:cl=stereo",
+                    "-vf",
+                    f"scale={vw}:{vh}:force_original_aspect_ratio=decrease,pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2:black",
+                    "-r",
+                    "30",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "2",
+                    "-movflags",
+                    "+faststart",
+                    "-t",
+                    str(dur),
                     scene_out,
                 ]
 
@@ -836,12 +958,30 @@ def _assemble_video(project: VideoProject) -> str | None:
 
         concat_out = os.path.join(tmpdir, "concat.mp4")
         cmd = [
-            ffmpeg, "-y",
-            "-f", "concat", "-safe", "0", "-i", concat_list,
-            "-r", "30",
-            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-ar", "44100", "-ac", "2",
-            "-movflags", "+faststart",
+            ffmpeg,
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            concat_list,
+            "-r",
+            "30",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
             concat_out,
         ]
         result = subprocess.run(cmd, capture_output=True, timeout=240)  # noqa: S603
@@ -858,14 +998,26 @@ def _assemble_video(project: VideoProject) -> str | None:
 
         if music_path:
             cmd = [
-                ffmpeg, "-y",
-                "-i", concat_out,
-                "-i", str(music_path),
+                ffmpeg,
+                "-y",
+                "-i",
+                concat_out,
+                "-i",
+                str(music_path),
                 "-filter_complex",
                 "[0:a]volume=1.0[voice];[1:a]volume=0.3[music];[voice][music]amix=inputs=2:duration=first[aout]",
-                "-map", "0:v", "-map", "[aout]",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
-                "-movflags", "+faststart",
+                "-map",
+                "0:v",
+                "-map",
+                "[aout]",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
                 "-shortest",
                 str(final_path),
             ]
@@ -890,6 +1042,7 @@ def _assemble_video(project: VideoProject) -> str | None:
 
 # ── VIDEO PIPELINE ────────────────────────────────────────────
 
+
 async def create_video_project(req: StudioVideoRequest) -> VideoProject:
     """Orchestrate all AI models to create a video project."""
     project_id = _new_id()
@@ -905,9 +1058,9 @@ async def create_video_project(req: StudioVideoRequest) -> VideoProject:
         # Step 1: Generate script
         script_req = StudioTextRequest(
             prompt=f"Создай сценарий видеоролика на тему: {req.topic}. "
-                   f"Стиль: {req.style}. Длительность: {req.duration_seconds} секунд. "
-                   f"Количество сцен: {req.num_scenes}. "
-                   f"Для каждой сцены укажи описание визуала и текст для озвучки.",
+            f"Стиль: {req.style}. Длительность: {req.duration_seconds} секунд. "
+            f"Количество сцен: {req.num_scenes}. "
+            f"Для каждой сцены укажи описание визуала и текст для озвучки.",
             type="script",
             language=req.language.value,
         )
@@ -989,13 +1142,13 @@ async def create_video_project(req: StudioVideoRequest) -> VideoProject:
         project.status = VideoStatus.COMPOSING
         video_url: str | None = None
         try:
-            video_url = await asyncio.get_event_loop().run_in_executor(
-                None, _assemble_video, project
-            )
+            video_url = await asyncio.get_event_loop().run_in_executor(None, _assemble_video, project)
             if video_url:
                 project.video_url = video_url
                 video_asset = GeneratedAsset(
-                    id=_new_id(), type="video", url=video_url,
+                    id=_new_id(),
+                    type="video",
+                    url=video_url,
                     prompt=req.topic,
                 )
                 project.assets.append(video_asset)
@@ -1021,10 +1174,12 @@ async def create_video_project(req: StudioVideoRequest) -> VideoProject:
 
 # ── Helpers ───────────────────────────────────────────────────
 
+
 def _parse_scenes(script_text: str | None, num_scenes: int, total_duration: float) -> list[dict[str, Any]]:
     """Parse scenes from LLM's JSON output, with fallback."""
     if script_text:
         import re
+
         cleaned = re.sub(r"^```(?:json)?\s*\n?", "", script_text.strip())
         cleaned = re.sub(r"\n?```\s*$", "", cleaned)
         try:
@@ -1044,8 +1199,8 @@ def _parse_scenes(script_text: str | None, num_scenes: int, total_duration: floa
     per_scene = total_duration / num_scenes
     return [
         {
-            "visual": f"Scene {i+1} visual for the topic",
-            "voiceover": f"Сцена {i+1}",
+            "visual": f"Scene {i + 1} visual for the topic",
+            "voiceover": f"Сцена {i + 1}",
             "duration": per_scene,
         }
         for i in range(num_scenes)
@@ -1069,14 +1224,17 @@ def _get_wav_duration(data: bytes) -> float:
 def _mock_script(topic: str, script_type: str) -> str:
     """Generate mock script content."""
     if script_type == "script":
-        return json.dumps({
-            "title": f"Видео: {topic}",
-            "scenes": [
-                {"visual": f"Яркая заставка с текстом '{topic}'", "voiceover": f"Привет! Сегодня поговорим о {topic}.", "duration": 5},
-                {"visual": f"Инфографика и ключевые факты о {topic}", "voiceover": f"Вот что важно знать о {topic}.", "duration": 5},
-                {"visual": "Призыв к действию, подписка", "voiceover": "Подписывайтесь и ставьте лайки!", "duration": 5},
-            ],
-        }, ensure_ascii=False)
+        return json.dumps(
+            {
+                "title": f"Видео: {topic}",
+                "scenes": [
+                    {"visual": f"Яркая заставка с текстом '{topic}'", "voiceover": f"Привет! Сегодня поговорим о {topic}.", "duration": 5},
+                    {"visual": f"Инфографика и ключевые факты о {topic}", "voiceover": f"Вот что важно знать о {topic}.", "duration": 5},
+                    {"visual": "Призыв к действию, подписка", "voiceover": "Подписывайтесь и ставьте лайки!", "duration": 5},
+                ],
+            },
+            ensure_ascii=False,
+        )
     elif script_type == "caption":
         return json.dumps({"caption": f"{topic} — тренд сезона!", "hashtags": ["#контент", "#тренды"]}, ensure_ascii=False)
     elif script_type == "voiceover":
@@ -1087,6 +1245,7 @@ def _mock_script(topic: str, script_type: str) -> str:
 
 # ── VIDEO FROM USER CLIP ──────────────────────────────────────
 
+
 def _ffprobe_duration(path: Path) -> float:
     """Probe video duration in seconds using ffprobe. Returns 0 on failure."""
     ffprobe = shutil.which("ffprobe")
@@ -1094,9 +1253,9 @@ def _ffprobe_duration(path: Path) -> float:
         return 0.0
     try:
         result = subprocess.run(  # noqa: S603
-            [ffprobe, "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
-            capture_output=True, timeout=30,
+            [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+            capture_output=True,
+            timeout=30,
         )
         if result.returncode == 0:
             return float(result.stdout.decode().strip() or 0)
@@ -1112,9 +1271,9 @@ def _has_audio_stream(path: Path) -> bool:
         return False
     try:
         result = subprocess.run(  # noqa: S603
-            [ffprobe, "-v", "error", "-select_streams", "a",
-             "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
-            capture_output=True, timeout=30,
+            [ffprobe, "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
+            capture_output=True,
+            timeout=30,
         )
         return result.returncode == 0 and bool(result.stdout.strip())
     except Exception:
@@ -1132,9 +1291,14 @@ async def _generate_voiceover_text(topic: str, duration: float, language: VoiceL
         f"на {lang_label} языке, примерно {target_words} слов. "
         f"Не используй скобки, эмодзи и markdown."
     )
-    asset = await generate_text(StudioTextRequest(
-        prompt=prompt, type="voiceover", language=language.value, max_length=600,
-    ))
+    asset = await generate_text(
+        StudioTextRequest(
+            prompt=prompt,
+            type="voiceover",
+            language=language.value,
+            max_length=600,
+        )
+    )
     text = (asset.content or "").strip()
     # Strip possible JSON wrapping from prior prompt style
     if text.startswith("{"):
@@ -1206,20 +1370,25 @@ async def create_video_from_clip(
         # 3) TTS
         voice_asset = None
         if voice_text:
-            voice_asset = await generate_voice(StudioVoiceRequest(
-                text=voice_text, language=language,
-            ))
+            voice_asset = await generate_voice(
+                StudioVoiceRequest(
+                    text=voice_text,
+                    language=language,
+                )
+            )
             if voice_asset and voice_asset.url:
                 project.assets.append(voice_asset)
 
         # 4) Music
         music_asset = None
         if music_enabled:
-            music_asset = await generate_music(StudioMusicRequest(
-                prompt="background music for user video",
-                genre=music_genre,
-                duration_seconds=max(5, int(duration)),
-            ))
+            music_asset = await generate_music(
+                StudioMusicRequest(
+                    prompt="background music for user video",
+                    genre=music_genre,
+                    duration_seconds=max(5, int(duration)),
+                )
+            )
             if music_asset and music_asset.url:
                 project.assets.append(music_asset)
                 project.music_url = music_asset.url
@@ -1269,28 +1438,40 @@ async def create_video_from_clip(
                     cmd += ["-map", "0:v", "-map", f"{mix_labels[0]}"]
             else:
                 mix_in = "".join(mix_labels)
-                filter_parts.append(
-                    f"{mix_in}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0[aout]"
-                )
+                filter_parts.append(f"{mix_in}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0[aout]")
                 cmd += ["-filter_complex", ";".join(filter_parts), "-map", "0:v", "-map", "[aout]"]
             cmd += [
-                "-c:v", "copy",
-                "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2",
-                "-shortest", "-movflags", "+faststart",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-shortest",
+                "-movflags",
+                "+faststart",
                 str(final_path),
             ]
         else:
             # No audio sources at all — just remux
             cmd += [
-                "-map", "0:v",
-                "-c:v", "copy",
+                "-map",
+                "0:v",
+                "-c:v",
+                "copy",
                 "-an",
-                "-movflags", "+faststart",
+                "-movflags",
+                "+faststart",
                 str(final_path),
             ]
 
         result = await asyncio.get_event_loop().run_in_executor(
-            None, lambda: subprocess.run(cmd, capture_output=True, timeout=600)  # noqa: S603
+            None,
+            lambda: subprocess.run(cmd, capture_output=True, timeout=600),  # noqa: S603
         )
         if result.returncode != 0:
             err = result.stderr.decode("utf-8", "replace")
@@ -1305,7 +1486,8 @@ async def create_video_from_clip(
                 cmd.insert(ci + 4, "-pix_fmt")
                 cmd.insert(ci + 5, "yuv420p")
             result = await asyncio.get_event_loop().run_in_executor(
-                None, lambda: subprocess.run(cmd, capture_output=True, timeout=900)  # noqa: S603
+                None,
+                lambda: subprocess.run(cmd, capture_output=True, timeout=900),  # noqa: S603
             )
             if result.returncode != 0:
                 err2 = result.stderr.decode("utf-8", "replace")
@@ -1317,18 +1499,24 @@ async def create_video_from_clip(
         if final_path.exists() and final_path.stat().st_size > 0:
             video_url = f"/api/v1/ai-studio/files/video/{final_filename}"
             project.video_url = video_url
-            project.assets.append(GeneratedAsset(
-                id=_new_id(), type="video", url=video_url,
-                prompt=topic or script_text or "",
-                duration_seconds=duration,
-            ))
-            project.scenes.append(VideoScene(
-                index=0,
-                text=voice_text or "",
-                image_url=None,
-                voice_url=voice_asset.url if voice_asset else None,
-                duration_seconds=duration,
-            ))
+            project.assets.append(
+                GeneratedAsset(
+                    id=_new_id(),
+                    type="video",
+                    url=video_url,
+                    prompt=topic or script_text or "",
+                    duration_seconds=duration,
+                )
+            )
+            project.scenes.append(
+                VideoScene(
+                    index=0,
+                    text=voice_text or "",
+                    image_url=None,
+                    voice_url=voice_asset.url if voice_asset else None,
+                    duration_seconds=duration,
+                )
+            )
             project.status = VideoStatus.READY
         else:
             project.status = VideoStatus.FAILED

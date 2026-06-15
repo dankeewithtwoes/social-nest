@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.api.auth import get_current_user
+from app.api.workspace import ensure_post_write, require_project_access, require_team_access
+from app.models.auth import User
 from app.models.enums import Platform, PostStatus
 from app.models.features import CalendarEvent, CalendarMoveRequest
 from app.store.store import store
@@ -26,13 +29,28 @@ PLATFORM_COLORS = {
 
 @router.get("/events")
 async def get_calendar_events(
-    start: Optional[str] = Query(None, description="YYYY-MM-DD"),
-    end: Optional[str] = Query(None, description="YYYY-MM-DD"),
-    platform: Optional[Platform] = None,
-):
+    start: str | None = Query(None, description="YYYY-MM-DD"),
+    end: str | None = Query(None, description="YYYY-MM-DD"),
+    platform: Platform | None = None,
+    team_id: str | None = None,
+    project_id: str | None = None,
+    user: User = Depends(get_current_user),
+) -> Any:
     """Get posts as calendar events for a date range."""
-    events: list[dict] = []
+    if project_id:
+        project = require_project_access(user, project_id)
+        team_id = project.team_id
+    if team_id:
+        require_team_access(user, team_id)
+    allowed_teams = {m.team_id for m in store.list_user_memberships(user.id)}
+    events: list[dict[str, Any]] = []
     for post in store.posts.values():
+        if team_id and post.team_id != team_id:
+            continue
+        if project_id and post.project_id != project_id:
+            continue
+        if not team_id and post.team_id not in allowed_teams:
+            continue
         dt = post.scheduled_at or post.created_at
         date_str = dt.strftime("%Y-%m-%d")
         if start and date_str < start:
@@ -41,7 +59,11 @@ async def get_calendar_events(
             continue
         if platform and platform not in post.platforms:
             continue
-        color = PLATFORM_COLORS.get(post.platforms[0].value, "#6366F1") if post.platforms else "#6366F1"
+        color = (
+            PLATFORM_COLORS.get(post.platforms[0].value, "#6366F1")
+            if post.platforms
+            else "#6366F1"
+        )
         events.append(
             CalendarEvent(
                 post_id=post.id,
@@ -59,9 +81,18 @@ async def get_calendar_events(
 
 @router.get("/week")
 async def get_week_view(
-    start_date: Optional[str] = Query(None, description="YYYY-MM-DD, defaults to current Monday"),
-):
+    start_date: str | None = Query(None, description="YYYY-MM-DD, defaults to current Monday"),
+    team_id: str | None = None,
+    project_id: str | None = None,
+    user: User = Depends(get_current_user),
+) -> Any:
     """Get a week view with posts grouped by day."""
+    if project_id:
+        project = require_project_access(user, project_id)
+        team_id = project.team_id
+    if team_id:
+        require_team_access(user, team_id)
+    allowed_teams = {m.team_id for m in store.list_user_memberships(user.id)}
     if start_date:
         monday = datetime.strptime(start_date, "%Y-%m-%d")
     else:
@@ -72,7 +103,9 @@ async def get_week_view(
     for i in range(7):
         day = monday + timedelta(days=i)
         day_str = day.strftime("%Y-%m-%d")
-        day_posts = store.get_posts_for_date(day_str)
+        day_posts = store.get_posts_for_date(day_str, team_id=team_id, project_id=project_id)
+        if not team_id:
+            day_posts = [p for p in day_posts if p.team_id in allowed_teams]
         days.append({
             "date": day_str,
             "day_name": day.strftime("%A"),
@@ -92,17 +125,32 @@ async def get_week_view(
 
 @router.get("/month")
 async def get_month_view(
-    year: Optional[int] = None,
-    month: Optional[int] = None,
-):
+    year: int | None = None,
+    month: int | None = None,
+    team_id: str | None = None,
+    project_id: str | None = None,
+    user: User = Depends(get_current_user),
+) -> Any:
     """Get a month view with post counts per day."""
+    if project_id:
+        project = require_project_access(user, project_id)
+        team_id = project.team_id
+    if team_id:
+        require_team_access(user, team_id)
+    allowed_teams = {m.team_id for m in store.list_user_memberships(user.id)}
     now = datetime.now()
     y = year or now.year
     m = month or now.month
     prefix = f"{y:04d}-{m:02d}"
 
-    day_counts: dict[str, list] = {}
+    day_counts: dict[str, list[Any]] = {}
     for post in store.posts.values():
+        if team_id and post.team_id != team_id:
+            continue
+        if project_id and post.project_id != project_id:
+            continue
+        if not team_id and post.team_id not in allowed_teams:
+            continue
         dt = post.scheduled_at or post.created_at
         ds = dt.strftime("%Y-%m-%d")
         if not ds.startswith(prefix):
@@ -119,11 +167,9 @@ async def get_month_view(
 
 
 @router.post("/move")
-async def move_post(req: CalendarMoveRequest):
+async def move_post(req: CalendarMoveRequest, user: User = Depends(get_current_user)) -> Any:
     """Drag-and-drop: move a post to a new date/time."""
-    post = store.get_post(req.post_id)
-    if not post:
-        raise HTTPException(404, "Post not found")
+    post = ensure_post_write(user, req.post_id)
     if post.status == PostStatus.PUBLISHED:
         raise HTTPException(400, "Cannot move a published post")
 
@@ -138,10 +184,25 @@ async def export_calendar(
     start: str = Query(..., description="YYYY-MM-DD"),
     end: str = Query(..., description="YYYY-MM-DD"),
     format: str = Query("csv", description="csv or json"),
-):
+    team_id: str | None = None,
+    project_id: str | None = None,
+    user: User = Depends(get_current_user),
+) -> Any:
     """Export calendar data as CSV or JSON."""
+    if project_id:
+        project = require_project_access(user, project_id)
+        team_id = project.team_id
+    if team_id:
+        require_team_access(user, team_id)
+    allowed_teams = {m.team_id for m in store.list_user_memberships(user.id)}
     events = []
     for post in store.posts.values():
+        if team_id and post.team_id != team_id:
+            continue
+        if project_id and post.project_id != project_id:
+            continue
+        if not team_id and post.team_id not in allowed_teams:
+            continue
         dt = post.scheduled_at or post.created_at
         ds = dt.strftime("%Y-%m-%d")
         if ds < start or ds > end:

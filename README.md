@@ -1,118 +1,134 @@
-# Social Nest — Social Network Post Manager
+# Social Nest
 
-MVP-платформа для управления публикациями в социальных сетях.
+Social Nest is a FastAPI application for planning, generating, publishing, and analyzing social media content. The frontend is plain HTML/CSS/JavaScript served by the backend.
 
-## Стек
+## Stack
 
-- **Backend**: Python 3.12 + FastAPI + Uvicorn
-- **Frontend**: HTML / CSS / JavaScript (без фреймворков)
-- **Планировщик**: APScheduler (встроен в приложение)
+- Python 3.12
+- FastAPI and Uvicorn
+- Pydantic Settings (secrets use `SecretStr`)
+- Plain frontend in `frontend/`
+- JSON persistence in `data/store.json`
+- Ruff + mypy + pytest for quality
 
-## Быстрый старт
-
-### 1. Клонировать репозиторий
-
-```bash
-git clone https://github.com/<your-username>/<repo-name>.git
-cd <repo-name>
-git checkout dev
-```
-
-### 2. Создать виртуальное окружение и установить зависимости
+## Quick Start
 
 ```bash
-python -m venv venv
-
-# Windows
-venv\Scripts\activate
-
-# macOS / Linux
-source venv/bin/activate
-
+python -m venv .venv
+.venv\Scripts\activate
 pip install -r requirements.txt
+# or install dev deps too:
+pip install pytest pytest-asyncio httpx ruff mypy
 ```
 
-### 3. Настроить переменные окружения
-
-Скопируй `.env.example` в `.env` и заполни нужные значения:
+### Makefile shortcuts
 
 ```bash
-cp .env.example .env
+make test       # pytest
+make lint       # ruff check
+make format     # ruff format
+make typecheck  # mypy
+make run        # uvicorn dev server
 ```
 
-Открой `.env` и заполни ключи API:
-
-```
-OPENAI_API_KEY=sk-...
-ANTHROPIC_API_KEY=sk-ant-...
-CANVA_CLIENT_ID=...
-CANVA_CLIENT_SECRET=...
-VK_CLIENT_ID=...
-VK_CLIENT_SECRET=...
-# и т.д.
-```
-
-> Если работаешь в mock-режиме (без реальных API), ключи можно оставить пустыми.
-> Mock включён по умолчанию: `AI_MOCK=true`, `CANVA_MOCK=true`.
-
-### 4. Запустить сервер
+## Run Locally
 
 ```bash
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-После запуска открой в браузере: **http://localhost:8000**
+Open:
 
-API-документация доступна по адресу: **http://localhost:8000/docs**
+- App: http://127.0.0.1:8000
+- API docs: http://127.0.0.1:8000/docs
+- Health check: http://127.0.0.1:8000/health
 
----
+## Configuration
 
-## Структура проекта
+Copy `.env.example` to `.env` and fill only the integrations you use. The app works in mock mode by default:
 
-```
-sn/
-├── app/
-│   ├── main.py          # Точка входа FastAPI
-│   ├── config.py        # Конфигурация через .env
-│   ├── api/             # Эндпоинты (посты, аналитика, AI и т.д.)
-│   ├── models/          # Pydantic-модели
-│   ├── services/        # Бизнес-логика
-│   ├── store/           # Хранилище данных (in-memory / файлы)
-│   └── utils/           # Утилиты
-├── frontend/
-│   ├── index.html       # Главная страница
-│   ├── styles.css       # Стили
-│   └── i18n.js          # Интернационализация
-├── requirements.txt     # Python-зависимости
-├── .env.example         # Пример переменных окружения
-└── README.md
+```env
+AI_MOCK=true
+CANVA_MOCK=true
 ```
 
-## Работа с веткой `dev`
+Useful production values:
 
-Вся командная работа ведётся в ветке `dev`. Порядок работы:
-
-```bash
-# Получить последние изменения
-git pull origin dev
-
-# Создать свою ветку для фичи
-git checkout -b feature/my-feature
-
-# ... сделать изменения ...
-
-# Закоммитить и запушить
-git add .
-git commit -m "feat: описание изменений"
-git push origin feature/my-feature
-
-# Открыть Pull Request в ветку dev
+```env
+DEBUG=false
+AI_MOCK=false
+CANVA_MOCK=false
 ```
 
-## Полезные команды
+`DEBUG=release`, `DEBUG=production`, and `DEBUG=prod` are also accepted as `false`.
 
-| Команда | Описание |
-|---|---|
-| `uvicorn app.main:app --reload` | Запуск с авторестартом |
-| `uvicorn app.main:app --port 8080` | Запуск на другом порту |
-| `pip freeze > requirements.txt` | Обновить список зависимостей |
+### n8n + Hugging Face Workflows
+
+n8n automations live inside the product areas that use them: AI Studio for
+video, Autopilot for content plans, and RSS for newsroom/RSS drafts. The browser
+never receives Hugging Face credentials; n8n calls backend-owned helper
+endpoints for AI text/video work. If Hugging Face serverless calls are
+rate-limited, unavailable, or return a billing/credits error, the backend records
+a warning and returns a local fallback result.
+
+Video jobs are a two-step flow: the site first asks the backend/HF for a script
+preview with scenes, image prompts, style, tone, and references; n8n launch is
+blocked until the user approves that script. Production importable workflows live
+in `docs/n8n/hf-saas-video-job.json`, `docs/n8n/hf-saas-newsroom-job.json`, and
+`docs/n8n/hf-saas-blog-factory-job.json`.
+
+Configure the production server with real secrets in the process environment or
+`.env` file only:
+
+```env
+AI_MOCK=false
+HF_FREE_ONLY=false
+HF_API_TOKEN=hf_...
+SITE_API_TOKEN=change-me-site-token
+N8N_WEBHOOK_SECRET=change-me-n8n-secret
+OWNER_EMAIL=owner@example.com
+N8N_SOCIAL_PUBLISH_WEBHOOK_URL=https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-social-publish-job
+N8N_NEWSROOM_WEBHOOK_URL=https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-newsroom-job
+N8N_BLOG_FACTORY_WEBHOOK_URL=https://curious-gray-n8n.duckdns.org:8443/webhook/social-nest/content-plan
+N8N_VIDEO_WEBHOOK_URL=https://curious-gray-n8n.duckdns.org:8443/webhook/hf-saas-video-job
+```
+
+Use the same `N8N_WEBHOOK_SECRET` in n8n for `x-n8n-secret` callbacks. Rotate any
+token that was pasted into chat or screenshots before deploying.
+Production uses active n8n webhook URLs (`/webhook/...`) after each workflow is
+published. `.env.example` keeps `/webhook-test/...` examples for local workflow
+editor checks; test URLs are reported as not release-ready in the owner admin.
+
+## Project Layout
+
+```text
+app/
+  api/          FastAPI routers
+  constants/    Prompt and preset data
+  models/       Pydantic models
+  services/     Business logic, external API clients, shared HTTP client
+  store/        JSON-backed app state (with asyncio.Lock for async safety)
+  utils/        Shared helpers
+frontend/       Static frontend and OAuth callback pages
+tests/          pytest suite (conftest.py with isolated store fixtures)
+pyproject.toml  Unified config for ruff, pytest, mypy
+Makefile        Common dev tasks
+requirements.txt
+.env.example
+```
+
+## Quality & Security Improvements
+
+- **Shared HTTP client** with connection pooling (`app/services/http_client.py`)
+- **Path traversal protection** in file-serving endpoints (`ai_images`, `ai_studio`)
+- **XSS prevention** via `html.escape` in bio-link preview generator
+- **Secure cookies** (`secure=True` in production)
+- **CORS hardened** — no longer combines `allow_origins=["*"]` with credentials
+- **Config secrets** use Pydantic `SecretStr` to avoid accidental logging
+- **Store layer** has `asyncio.Lock` for safe concurrent writes
+- **Global exception handler** exposes details only in debug mode
+
+Generated files, runtime data, local secrets, virtual environments, package-manager caches, presentations, and scratch documents are intentionally ignored.

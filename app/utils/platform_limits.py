@@ -1,3 +1,5 @@
+from typing import Any
+
 from app.models.enums import Platform
 
 PLATFORM_CHAR_LIMITS: dict[Platform, int] = {
@@ -9,6 +11,8 @@ PLATFORM_CHAR_LIMITS: dict[Platform, int] = {
     Platform.VK: 20000,
     Platform.MAX: 4096,
     Platform.YOUTUBE: 5000,
+    Platform.DZEN: 7000,
+    Platform.RUTUBE: 5000,
 }
 
 PLATFORM_DISPLAY_NAMES: dict[Platform, str] = {
@@ -20,6 +24,8 @@ PLATFORM_DISPLAY_NAMES: dict[Platform, str] = {
     Platform.VK: "ВКонтакте",
     Platform.MAX: "MAX",
     Platform.YOUTUBE: "YouTube",
+    Platform.DZEN: "Dzen",
+    Platform.RUTUBE: "RuTube",
 }
 
 PLATFORM_ICONS: dict[Platform, str] = {
@@ -31,10 +37,12 @@ PLATFORM_ICONS: dict[Platform, str] = {
     Platform.VK: "vk",
     Platform.MAX: "message-circle",
     Platform.YOUTUBE: "youtube",
+    Platform.DZEN: "newspaper",
+    Platform.RUTUBE: "play",
 }
 
 
-def check_content_length(content: str, platform: Platform) -> dict:
+def check_content_length(content: str, platform: Platform) -> dict[str, Any]:
     limit = PLATFORM_CHAR_LIMITS[platform]
     length = len(content)
     return {
@@ -47,5 +55,5 @@ def check_content_length(content: str, platform: Platform) -> dict:
     }
 
 
-def check_all_platforms(content: str, platforms: list[Platform]) -> list[dict]:
+def check_all_platforms(content: str, platforms: list[Platform]) -> list[dict[str, Any]]:
     return [check_content_length(content, p) for p in platforms]

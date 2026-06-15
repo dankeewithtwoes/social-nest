@@ -1,0 +1,183 @@
+{
+  "name": "Social Nest HF Script-to-Video",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "note-overview",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-720, -260],
+      "parameters": {
+        "width": 980,
+        "height": 300,
+        "content": "## Social Nest HF Script-to-Video\n\nThis workflow is the free/provider-safe version of the Runway-style pipeline. The site first generates a script preview through Hugging Face/backend and requires user approval. n8n receives the approved script, validates it, calls the Social Nest backend video generator, and returns structured JSON with explicit error branches.\n\nAI calls go through Social Nest backend endpoints, not Claude/Stability/Runway keys in n8n."
+      }
+    },
+    {
+      "id": "webhook-video",
+      "name": "Receive Approved Video Job",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-520, 80],
+      "webhookId": "socialnest-hf-video-job",
+      "parameters": {
+        "path": "hf-saas-video-job",
+        "httpMethod": "POST",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "normalize",
+      "name": "Normalize Payload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [-300, 80],
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {"id": "job", "name": "jobId", "type": "string", "value": "={{ $json.body.jobId || $json.jobId || 'video_' + Date.now() }}"},
+            {"id": "payload", "name": "payload", "type": "object", "value": "={{ $json.body.payload || $json.payload || {} }}"},
+            {"id": "endpoints", "name": "internalEndpoints", "type": "object", "value": "={{ $json.body.internalEndpoints || $json.internalEndpoints || {} }}"},
+            {"id": "token", "name": "siteApiToken", "type": "string", "value": "={{ $json.body.siteApiToken || $json.siteApiToken || '' }}"},
+            {"id": "secret", "name": "n8nSecret", "type": "string", "value": "={{ $json.body.n8nSecret || $json.n8nSecret || '' }}"},
+            {"id": "schema", "name": "schemaVersion", "type": "string", "value": "={{ $json.body.schemaVersion || $json.schemaVersion || 'hf-script-to-video-v1' }}"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "validate-topic",
+      "name": "Validate Topic And Script",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-60, 80],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ Boolean($json.payload.topic || $json.payload.videoPrompt) }}",
+              "rightValue": true,
+              "operator": {"type": "boolean", "operation": "true", "singleValue": true}
+            },
+            {
+              "leftValue": "={{ Boolean($json.payload.scriptApproved && $json.payload.script && $json.payload.script.scenes && $json.payload.script.scenes.length) }}",
+              "rightValue": true,
+              "operator": {"type": "boolean", "operation": "true", "singleValue": true}
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "return-validation-error",
+      "name": "Return Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [180, 240],
+      "parameters": {
+        "respondWith": "json",
+        "options": {"responseCode": 400},
+        "responseBody": "={{ JSON.stringify({ ok:false, code:'video_script_not_approved', stage:'validate_approved_script', message:'Generate and approve video script in Social Nest before running n8n.', retryable:false }) }}"
+      }
+    },
+    {
+      "id": "generate-video",
+      "name": "Generate Video Through Social Nest Backend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [200, 40],
+      "continueOnFail": true,
+      "parameters": {
+        "url": "={{ $json.internalEndpoints.freeVideo }}",
+        "method": "POST",
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jobId:$json.jobId, payload:$json.payload, script:$json.payload.script, scriptApproved:$json.payload.scriptApproved, durationSeconds:$json.payload.durationSeconds, destination:$json.payload.destination }) }}",
+        "headerParameters": {
+          "parameters": [
+            {"name": "Authorization", "value": "={{ $json.siteApiToken ? 'Bearer ' + $json.siteApiToken : '' }}"},
+            {"name": "x-n8n-secret", "value": "={{ $json.n8nSecret }}"},
+            {"name": "Content-Type", "value": "application/json"}
+          ]
+        },
+        "options": {"timeout": 120000}
+      }
+    },
+    {
+      "id": "check-video-result",
+      "name": "Check Video Result",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [440, 40],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ Boolean($json.ok && $json.videoUrl) }}",
+              "rightValue": true,
+              "operator": {"type": "boolean", "operation": "true", "singleValue": true}
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "return-video",
+      "name": "Return Video Package",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [680, -40],
+      "parameters": {
+        "respondWith": "json",
+        "options": {"responseCode": 200},
+        "responseBody": "={{ JSON.stringify({ ok:true, workflow:'video', schemaVersion:'hf-script-to-video-v1', jobId:$json.jobId, aiProvider:$json.aiProvider, model:$json.model, videoUrl:$json.videoUrl, script:$json.script, style:$json.style, tone:$json.tone, warnings:$json.warnings || [] }) }}"
+      }
+    },
+    {
+      "id": "return-generation-error",
+      "name": "Return Generation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [680, 160],
+      "parameters": {
+        "respondWith": "json",
+        "options": {"responseCode": 502},
+        "responseBody": "={{ JSON.stringify({ ok:false, code:'video_generation_failed', stage:'generate_video', message:'Social Nest backend could not generate video.', retryable:true, details:$json }) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Receive Approved Video Job": {
+      "main": [[{"node": "Normalize Payload", "type": "main", "index": 0}]]
+    },
+    "Normalize Payload": {
+      "main": [[{"node": "Validate Topic And Script", "type": "main", "index": 0}]]
+    },
+    "Validate Topic And Script": {
+      "main": [
+        [{"node": "Generate Video Through Social Nest Backend", "type": "main", "index": 0}],
+        [{"node": "Return Validation Error", "type": "main", "index": 0}]
+      ]
+    },
+    "Generate Video Through Social Nest Backend": {
+      "main": [[{"node": "Check Video Result", "type": "main", "index": 0}]]
+    },
+    "Check Video Result": {
+      "main": [
+        [{"node": "Return Video Package", "type": "main", "index": 0}],
+        [{"node": "Return Generation Error", "type": "main", "index": 0}]
+      ]
+    }
+  }
+}

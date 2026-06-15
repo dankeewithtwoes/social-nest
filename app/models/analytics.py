@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Optional
-
 from pydantic import BaseModel, Field
 
 from .enums import AnalyticsPeriod, Platform
@@ -65,4 +63,4 @@ class HeatmapCell(BaseModel):
 
 class AnalyticsFilter(BaseModel):
     period: AnalyticsPeriod = AnalyticsPeriod.MONTH
-    platform: Optional[Platform] = None
+    platform: Platform | None = None

@@ -4,6 +4,7 @@ Each prompt includes specific instructions per tone, goal, platform,
 and content length so the LLM produces content matching the exact style.
 """
 
+
 from app.models.enums import ContentLength, Platform, PostGoal, ToneOfVoice
 
 # ── Labels ────────────────────────────────────────────────────────
@@ -221,10 +222,18 @@ def build_generate_prompt(
     add_emojis: bool,
     add_hashtags: bool,
     add_cta: bool,
+    setting_instructions: list[str] | None = None,
+    custom_ai_wishes: str | None = None,
 ) -> str:
     platform_rules = "\n\n".join(
         PLATFORM_INSTRUCTIONS.get(p, "") for p in platforms
     )
+
+    extra = ""
+    if setting_instructions:
+        extra += "\n\n═══ ДОПОЛНИТЕЛЬНЫЕ НАСТРОЙКИ ИИ ═══\n" + "\n".join(f"- {s}" for s in setting_instructions)
+    if custom_ai_wishes:
+        extra += f"\n\n═══ ПЕРСОНАЛЬНЫЕ ПОЖЕЛАНИЯ ПОЛЬЗОВАТЕЛЯ ═══\n{custom_ai_wishes}"
 
     return f"""Ты — профессиональный SMM-копирайтер с 10-летним опытом. Создай пост для социальных сетей.
 
@@ -246,7 +255,7 @@ def build_generate_prompt(
 ═══ ДОПОЛНИТЕЛЬНО ═══
 - {'Используй эмодзи: уместно, не перегружая текст (3-8 штук на пост)' if add_emojis else 'БЕЗ эмодзи — чистый текст'}
 - {'Добавь 5-10 релевантных хештегов в конце каждого варианта' if add_hashtags else 'БЕЗ хештегов'}
-- {'Добавь цепляющий призыв к действию (CTA) в конце' if add_cta else 'Без явного CTA'}
+- {'Добавь цепляющий призыв к действию (CTA) в конце' if add_cta else 'Без явного CTA'}{extra}
 
 ═══ ФОРМАТ ОТВЕТА ═══
 Сгенерируй 3 РАЗНЫХ варианта поста (разный подход к теме, разная структура).

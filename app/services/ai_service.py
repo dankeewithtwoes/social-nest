@@ -1,9 +1,7 @@
-"""AI service — real integrations with free APIs.
+"""AI service with centralized OpenRouter text generation.
 
-- Google Gemini (gemini-2.0-flash) — text generation, adaptation, improvement, ideas
-- HuggingFace Qwen (Qwen2.5-72B-Instruct) — text generation (alternative)
-- Groq (llama-3.3-70b-versatile) — hashtag generation (fast)
-- Falls back to mock if API keys are not set or on errors.
+All hosted text AI calls use OpenRouter free model candidates. Legacy provider
+helper names remain as compatibility wrappers and route through OpenRouter.
 """
 
 from __future__ import annotations
@@ -17,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from app.config import AI_MOCK, GEMINI_API_KEY, GROQ_API_KEY
+from app.config import AI_MOCK
 from app.constants.ai_prompts import (
     build_adapt_prompt,
     build_generate_prompt,
@@ -25,6 +23,14 @@ from app.constants.ai_prompts import (
     build_ideas_prompt,
     build_improve_prompt,
 )
+from app.constants.ai_setting_presets import build_selected_ai_setting_instructions
+from app.constants.openrouter_models import (
+    OPENROUTER_BEST_FREE_MODEL,
+    OPENROUTER_TOP_FREE_MODELS,
+    OPENROUTER_VISUAL_FREE_MODEL,
+    is_free_openrouter_model,
+)
+from app.exceptions import AIAPIError
 from app.models.ai import (
     AIAdaptRequest,
     AIGenerationRequest,
@@ -35,7 +41,15 @@ from app.models.ai import (
     AIImproveRequest,
     ContentIdea,
 )
+from app.models.ai_settings import AIRequestSettings
 from app.models.enums import Platform
+from app.services.ai_http import ai_request
+from app.services.ai_request_builder import (
+    build_chat_payload,
+    build_prompt_with_settings,
+    sanitize_custom_ai_wishes,
+    sanitize_legacy_setting_instructions,
+)
 from app.services.http_client import get_http_client
 from app.store.store import get_store
 
@@ -43,125 +57,180 @@ logger = logging.getLogger(__name__)
 
 # ── HTTP client ────────────────────────────────────────────────
 
+
 def _get_client() -> httpx.AsyncClient:
     return get_http_client()
 
 
-# ── Gemini API ─────────────────────────────────────────────────
+# ── Legacy text provider wrappers ──────────────────────────────
 
-async def _call_gemini(prompt: str) -> str | None:
-    """Call Google Gemini API. Returns raw text or None on failure."""
-    if not GEMINI_API_KEY:
-        logger.warning("GEMINI_API_KEY not set, falling back to mock")
+
+async def _call_gemini(
+    prompt: str,
+    *,
+    settings: AIRequestSettings | None = None,
+    request_type: str = "posts",
+) -> str | None:
+    """Compatibility wrapper routed through OpenRouter."""
+    logger.info("Legacy Gemini helper routed through OpenRouter request_type=%s", request_type)
+    return await _call_openrouter(prompt, settings=settings, request_type=request_type)
+
+
+# ── OpenRouter API ─────────────────────────────────────────────
+
+
+async def _call_groq(
+    prompt: str,
+    *,
+    settings: AIRequestSettings | None = None,
+    request_type: str = "posts",
+) -> str | None:
+    """Compatibility wrapper routed through OpenRouter."""
+    logger.info("Legacy Groq helper routed through OpenRouter request_type=%s", request_type)
+    return await _call_openrouter(prompt, settings=settings, request_type=request_type)
+
+
+# ── OpenRouter API ────────────────────────────────────────────
+
+
+def _openrouter_models() -> list[str]:
+    """Return ordered project-pinned free OpenRouter model candidates."""
+    models = [model for model in OPENROUTER_TOP_FREE_MODELS if is_free_openrouter_model(model)]
+    if not models or models[0] != OPENROUTER_BEST_FREE_MODEL:
+        logger.error("Configured OpenRouter free models are invalid")
+    return models
+
+
+def _openrouter_model() -> str:
+    """Return the preferred free OpenRouter model for compatibility callers."""
+    return _openrouter_models()[0]
+
+
+async def _call_openrouter(
+    prompt: str,
+    *,
+    settings: AIRequestSettings | None = None,
+    request_type: str = "posts",
+) -> str | None:
+    """Call OpenRouter chat completions. Returns raw text or None on failure."""
+    api_key = get_store().get_ai_token("openrouter_api_key")
+    if not api_key:
+        logger.warning("OPENROUTER_API_KEY not set, skipping OpenRouter")
+        return None
+    for model in _openrouter_models():
+        payload: dict[str, Any] | None = None
+        try:
+            payload = build_chat_payload(
+                model=model,
+                prompt=prompt,
+                request_type=request_type,
+                system_prompt=("You are a professional SMM strategist and copywriter. Always answer with strict JSON in Russian."),
+                settings=settings,
+                max_tokens=4096,
+                response_format={"type": "json_object"},
+            )
+            return await _send_openrouter_payload(api_key, payload)
+        except AIAPIError as exc:
+            if exc.status_code in {400, 429} and payload and "response_format" in payload:
+                retry_payload = dict(payload)
+                retry_payload.pop("response_format", None)
+                try:
+                    logger.info(
+                        "OpenRouter model rejected response_format; retrying plain chat model=%s",
+                        model,
+                    )
+                    return await _send_openrouter_payload(api_key, retry_payload)
+                except Exception as retry_exc:
+                    logger.warning(
+                        "OpenRouter plain chat retry failed model=%s type=%s",
+                        model,
+                        type(retry_exc).__name__,
+                    )
+            else:
+                logger.warning("OpenRouter free model failed model=%s type=%s", model, type(exc).__name__)
+        except Exception as exc:
+            logger.warning("OpenRouter free model failed model=%s type=%s", model, type(exc).__name__)
+    logger.error("OpenRouter API error type=all_free_models_failed")
+    return None
+
+
+async def _send_openrouter_payload(api_key: str, payload: dict[str, Any]) -> str:
+    """Send one OpenRouter chat completion payload and return message content."""
+    resp = await ai_request(
+        provider="openrouter",
+        method="POST",
+        url="https://openrouter.ai/api/v1/chat/completions",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "HTTP-Referer": "https://socialnest.84.22.151.30.nip.io",
+            "X-Title": "Social Nest",
+        },
+        json_data=payload,
+        max_attempts=3,
+    )
+    data = resp.json()
+    return data["choices"][0]["message"]["content"]
+
+
+async def _call_openrouter_visual_text(
+    prompt: str,
+    *,
+    image_data_url: str | None = None,
+    request_type: str = "profile_analysis",
+) -> str | None:
+    """Call the dedicated free OpenRouter visual model for image/photo tasks."""
+    api_key = get_store().get_ai_token("openrouter_api_key")
+    if not api_key:
+        logger.warning("OPENROUTER_API_KEY not set, skipping OpenRouter visual model")
         return None
     try:
-        client = _get_client()
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY.get_secret_value()}"
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0.9,
-                "maxOutputTokens": 4096,
-                "responseMimeType": "application/json",
-            },
-        }
-        # Retry up to 2 times on rate limit (429)
-        for attempt in range(3):
-            resp = await client.post(url, json=payload)
-            if resp.status_code == 429 and attempt < 2:
-                wait = 2 ** (attempt + 1)
-                logger.warning(f"Gemini 429, retrying in {wait}s (attempt {attempt + 1})")
-                await asyncio.sleep(wait)
-                continue
-            break
-        resp.raise_for_status()
-        data = resp.json()
-        text = data["candidates"][0]["content"]["parts"][0]["text"]
-        return text
-    except Exception as e:
-        logger.error(f"Gemini API error: {e}")
-        return None
-
-
-# ── Groq API ───────────────────────────────────────────────────
-
-async def _call_groq(prompt: str) -> str | None:
-    """Call Groq API (llama-3.3-70b). Returns raw text or None on failure."""
-    if not GROQ_API_KEY:
-        logger.warning("GROQ_API_KEY not set, falling back to mock")
-        return None
-    try:
-        client = _get_client()
-        resp = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {GROQ_API_KEY.get_secret_value()}"},
-            json={
-                "model": "llama-3.3-70b-versatile",
-                "messages": [
-                    {"role": "system", "content": "Ты — SMM эксперт. Всегда отвечай строго в формате JSON."},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.7,
-                "max_tokens": 2048,
-                "response_format": {"type": "json_object"},
-            },
+        payload = build_chat_payload(
+            model=OPENROUTER_VISUAL_FREE_MODEL,
+            prompt=prompt,
+            request_type=request_type,
+            system_prompt=("You are a careful visual content assistant for social media. Use only user-provided image/prompt information and return concise, useful text."),
+            max_tokens=1200,
         )
-        resp.raise_for_status()
+        if image_data_url:
+            payload["messages"][1]["content"] = [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": image_data_url}},
+            ]
+        resp = await ai_request(
+            provider="openrouter",
+            method="POST",
+            url="https://openrouter.ai/api/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "HTTP-Referer": "https://socialnest.84.22.151.30.nip.io",
+                "X-Title": "Social Nest Visual AI",
+            },
+            json_data=payload,
+            max_attempts=3,
+        )
         data = resp.json()
         return data["choices"][0]["message"]["content"]
-    except Exception as e:
-        logger.error(f"Groq API error: {e}")
+    except Exception as exc:
+        logger.warning("OpenRouter visual model failed type=%s", type(exc).__name__)
         return None
 
 
-# ── HuggingFace Qwen API ──────────────────────────────────────
+# ── Legacy Qwen wrapper ────────────────────────────────────────
 
-async def _call_qwen(prompt: str) -> str | None:
-    """Call Qwen2.5-72B-Instruct via HuggingFace Inference API. Returns raw text or None."""
-    hf_token = get_store().get_ai_token("hf_api_token")
-    if not hf_token:
-        logger.warning("HF_API_TOKEN not set, skipping Qwen")
-        return None
-    try:
-        client = _get_client()
-        resp = await client.post(
-            "https://router.huggingface.co/hf-inference/models/Qwen/Qwen2.5-72B-Instruct",
-            headers={"Authorization": f"Bearer {hf_token}"},
-            json={
-                "inputs": f"<|im_start|>system\nТы — профессиональный SMM-эксперт и копирайтер. Всегда отвечай строго в формате JSON на русском языке.<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n",
-                "parameters": {
-                    "max_new_tokens": 4096,
-                    "temperature": 0.8,
-                    "return_full_text": False,
-                },
-            },
-        )
-        if resp.status_code == 503:
-            logger.warning("Qwen model loading, retrying in 10s")
-            await asyncio.sleep(10)
-            resp = await client.post(
-                "https://router.huggingface.co/hf-inference/models/Qwen/Qwen2.5-72B-Instruct",
-                headers={"Authorization": f"Bearer {hf_token}"},
-                json={
-                    "inputs": f"<|im_start|>system\nТы — профессиональный SMM-эксперт и копирайтер. Всегда отвечай строго в формате JSON на русском языке.<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n",
-                    "parameters": {
-                        "max_new_tokens": 4096,
-                        "temperature": 0.8,
-                        "return_full_text": False,
-                    },
-                },
-            )
-        resp.raise_for_status()
-        data = resp.json()
-        if isinstance(data, list) and data:
-            return data[0].get("generated_text", "")
-        return None
-    except Exception as e:
-        logger.error(f"Qwen API error: {e}")
-        return None
+
+async def _call_qwen(
+    prompt: str,
+    *,
+    settings: AIRequestSettings | None = None,
+    request_type: str = "posts",
+) -> str | None:
+    """Compatibility wrapper routed through OpenRouter."""
+    logger.info("Legacy Qwen helper routed through OpenRouter request_type=%s", request_type)
+    return await _call_openrouter(prompt, settings=settings, request_type=request_type)
 
 
 # ── JSON parsing helper ────────────────────────────────────────
+
 
 def _parse_json(text: str | None) -> dict[str, Any] | None:
     """Extract JSON from LLM response (handles markdown code blocks)."""
@@ -184,19 +253,27 @@ def _parse_json(text: str | None) -> dict[str, Any] | None:
     return None
 
 
-# ── Combined caller (Gemini -> Groq fallback) ──────────────────
+def _plain_text_variants(text: str | None) -> list[str]:
+    """Convert a non-JSON OpenRouter answer into displayable post variants."""
+    if not text or not text.strip():
+        return []
+    cleaned = re.sub(r"^```(?:text|markdown)?\s*\n?", "", text.strip())
+    cleaned = re.sub(r"\n?```\s*$", "", cleaned).strip()
+    matches = re.findall(
+        r"(?:^|\n)\s*(?:вариант|variant)\s*\d+\s*[:.\-]\s*(.*?)(?=(?:\n\s*(?:вариант|variant)\s*\d+\s*[:.\-])|\Z)",
+        cleaned,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    variants = [match.strip(" \n-") for match in matches if match.strip(" \n-")]
+    return variants[:3] if variants else [cleaned]
+
+
+# ── Combined OpenRouter caller ─────────────────────────────────
+
 
 async def _call_llm(prompt: str) -> str | None:
-    """Try Gemini first, fall back to Qwen, then Groq for text generation."""
-    result = await _call_gemini(prompt)
-    if result:
-        return result
-    logger.info("Gemini unavailable, trying Qwen as fallback")
-    result = await _call_qwen(prompt)
-    if result:
-        return result
-    logger.info("Qwen unavailable, trying Groq as fallback")
-    return await _call_groq(prompt)
+    """Call the shared OpenRouter text path and let callers handle fallback."""
+    return await _call_openrouter(prompt)
 
 
 # ── Mock generators ─────────────────────────────────────────────
@@ -213,11 +290,26 @@ def _mock_post_variants(topic: str, count: int = 3) -> list[str]:
 
 def _mock_hashtags(count: int = 10) -> list[str]:
     tags = [
-        "#бизнес", "#маркетинг", "#smm", "#контент",
-        "#продвижение", "#соцсети", "#digital", "#онлайн",
-        "#успех", "#мотивация", "#лайфхак", "#советы",
-        "#рост", "#развитие", "#тренды", "#2026",
-        "#предприниматель", "#стартап", "#фриланс", "#копирайтинг",
+        "#бизнес",
+        "#маркетинг",
+        "#smm",
+        "#контент",
+        "#продвижение",
+        "#соцсети",
+        "#digital",
+        "#онлайн",
+        "#успех",
+        "#мотивация",
+        "#лайфхак",
+        "#советы",
+        "#рост",
+        "#развитие",
+        "#тренды",
+        "#2026",
+        "#предприниматель",
+        "#стартап",
+        "#фриланс",
+        "#копирайтинг",
     ]
     return random.sample(tags, min(count, len(tags)))
 
@@ -231,8 +323,7 @@ def _mock_content_ideas(niche: str, count: int = 7) -> list[ContentIdea]:
                 day=i,
                 topic=f"{niche}: тема дня {i}",
                 content_type=random.choice(types),
-                description=f"Расскажите о {niche} с точки зрения {'новичка' if i % 2 == 0 else 'эксперта'}. "
-                f"Используйте {'карусель' if i % 3 == 0 else 'одну картинку'}.",
+                description=f"Расскажите о {niche} с точки зрения {'новичка' if i % 2 == 0 else 'эксперта'}. Используйте {'карусель' if i % 3 == 0 else 'одну картинку'}.",
                 recommended_platform=random.choice(list(Platform)),
             )
         )
@@ -250,11 +341,23 @@ async def generate_post(request: AIGenerationRequest) -> AIGenerationResponse:
         variants = _mock_post_variants(topic)
         hashtags = _mock_hashtags(10) if request.add_hashtags else []
         cta = "Переходите по ссылке в шапке профиля! 👆" if request.add_cta else None
-        return AIGenerationResponse(
-            variants=variants, hashtags=hashtags, suggested_cta=cta
-        )
+        return AIGenerationResponse(variants=variants, hashtags=hashtags, suggested_cta=cta)
 
     topic = request.topic or request.input or "интересная тема"
+    selected_instructions = build_selected_ai_setting_instructions(
+        [
+            ("tone", request.tone),
+            ("goal", request.goal),
+            ("post_style", request.post_style),
+            ("length", request.length),
+            *[("platform", platform) for platform in request.platforms],
+        ]
+    )
+    safe_setting_instructions = [
+        *selected_instructions,
+        *sanitize_legacy_setting_instructions(request.setting_instructions),
+    ]
+    safe_custom_wishes = sanitize_custom_ai_wishes(request.custom_ai_wishes)
     prompt = build_generate_prompt(
         topic=topic,
         platforms=request.platforms,
@@ -264,8 +367,13 @@ async def generate_post(request: AIGenerationRequest) -> AIGenerationResponse:
         add_emojis=request.add_emojis,
         add_hashtags=request.add_hashtags,
         add_cta=request.add_cta,
-        setting_instructions=request.setting_instructions,
-        custom_ai_wishes=request.custom_ai_wishes,
+        setting_instructions=safe_setting_instructions,
+        custom_ai_wishes=safe_custom_wishes,
+    )
+    prompt = build_prompt_with_settings(
+        prompt,
+        request_type=request.settings.domain if request.settings else "posts",
+        settings=request.settings,
     )
 
     raw = await _call_llm(prompt)
@@ -277,6 +385,11 @@ async def generate_post(request: AIGenerationRequest) -> AIGenerationResponse:
             hashtags=parsed.get("hashtags", []),
             suggested_cta=parsed.get("suggested_cta"),
         )
+
+    variants = _plain_text_variants(raw)
+    if variants:
+        logger.info("OpenRouter returned plain text for generate_post; using it as variants")
+        return AIGenerationResponse(variants=variants)
 
     # Fallback to mock
     logger.warning("LLM failed, using mock for generate_post")
@@ -304,6 +417,11 @@ async def adapt_post(request: AIAdaptRequest) -> AIGenerationResponse:
             suggested_cta=parsed.get("suggested_cta"),
         )
 
+    variants = _plain_text_variants(raw)
+    if variants:
+        logger.info("OpenRouter returned plain text for adapt_post; using it as variants")
+        return AIGenerationResponse(variants=variants)
+
     logger.warning("LLM failed, using mock for adapt_post")
     adapted = f"[Адаптировано для {request.to_platform.value}]\n\n{request.content[:200]}"
     return AIGenerationResponse(variants=[adapted])
@@ -327,6 +445,11 @@ async def improve_post(request: AIImproveRequest) -> AIGenerationResponse:
             suggested_cta=parsed.get("suggested_cta"),
         )
 
+    variants = _plain_text_variants(raw)
+    if variants:
+        logger.info("OpenRouter returned plain text for improve_post; using it as variants")
+        return AIGenerationResponse(variants=variants)
+
     logger.warning("LLM failed, using mock for improve_post")
     improved = f"✨ {request.content}\n\n[Улучшено: {', '.join(request.improvements)}]"
     return AIGenerationResponse(variants=[improved])
@@ -348,13 +471,15 @@ async def generate_ideas(request: AIIdeasRequest) -> AIIdeasResponse:
         ideas = []
         for item in parsed["ideas"]:
             try:
-                ideas.append(ContentIdea(
-                    day=item.get("day", 1),
-                    topic=item.get("topic", ""),
-                    content_type=item.get("content_type", "informational"),
-                    description=item.get("description", ""),
-                    recommended_platform=item.get("recommended_platform", "instagram"),
-                ))
+                ideas.append(
+                    ContentIdea(
+                        day=item.get("day", 1),
+                        topic=item.get("topic", ""),
+                        content_type=item.get("content_type", "informational"),
+                        description=item.get("description", ""),
+                        recommended_platform=item.get("recommended_platform", "instagram"),
+                    )
+                )
             except Exception:  # noqa: S112
                 continue
         if ideas:
@@ -366,7 +491,7 @@ async def generate_ideas(request: AIIdeasRequest) -> AIIdeasResponse:
 
 
 async def generate_hashtags(request: AIHashtagsRequest) -> list[str]:
-    """Generate relevant hashtags for content. Uses Groq for speed."""
+    """Generate relevant hashtags for content through OpenRouter."""
     if AI_MOCK:
         await asyncio.sleep(0.5)
         counts = {
@@ -380,21 +505,13 @@ async def generate_hashtags(request: AIHashtagsRequest) -> list[str]:
 
     prompt = build_hashtags_prompt(request.content, request.platform)
 
-    # Try Groq first (faster for simple tasks)
-    raw = await _call_groq(prompt)
+    raw = await _call_llm(prompt)
     parsed = _parse_json(raw)
 
     if parsed and "hashtags" in parsed:
         return parsed["hashtags"]
 
-    # Fallback to Gemini
-    raw = await _call_gemini(prompt)
-    parsed = _parse_json(raw)
-
-    if parsed and "hashtags" in parsed:
-        return parsed["hashtags"]
-
-    logger.warning("Both Groq and Gemini failed, using mock for hashtags")
+    logger.warning("OpenRouter failed, using mock for hashtags")
     counts = {
         Platform.INSTAGRAM: 25,
         Platform.TWITTER: 3,

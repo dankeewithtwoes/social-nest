@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from enum import Enum
 
 
@@ -10,6 +12,8 @@ class Platform(str, Enum):
     VK = "vk"
     MAX = "max"
     YOUTUBE = "youtube"
+    DZEN = "dzen"
+    RUTUBE = "rutube"
 
 
 class PostStatus(str, Enum):

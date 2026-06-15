@@ -1,16 +1,16 @@
+from __future__ import annotations
+
 """Notification service — logs notifications for MVP.
 
 In production, this would send push notifications via Expo/FCM/APNs.
 For MVP, we just log and store them in memory.
 """
 
-from __future__ import annotations
-
 import logging
 import uuid
 from collections import deque
 from datetime import datetime
-from typing import Optional
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -26,7 +26,7 @@ class Notification(BaseModel):
     title: str
     body: str
     type: NotificationType
-    post_id: Optional[str] = None
+    post_id: str | None = None
     read: bool = False
     created_at: datetime = Field(default_factory=datetime.now)
 
@@ -77,7 +77,7 @@ def send_publish_error(post_id: str, error: str) -> Notification:
     )
 
 
-def send_weekly_report(stats: dict) -> Notification:
+def send_weekly_report(stats: dict[str, Any]) -> Notification:
     return _send(
         "Еженедельный отчёт",
         f"На этой неделе: {stats.get('total_posts', 0)} постов, "

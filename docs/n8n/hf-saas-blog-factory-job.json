@@ -1,0 +1,386 @@
+{
+  "name": "Social Nest Blog Factory Content Plan",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true
+  },
+  "nodes": [
+    {
+      "id": "note-overview",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -700,
+        -260
+      ],
+      "parameters": {
+        "width": 960,
+        "height": 300,
+        "content": "## Social Nest Blog Factory Content Plan\n\nProduction workflow for content calendar generation. It accepts topic, days, rubric, tone, and media preferences; validates the shared secret; asks Social Nest backend to generate high-quality post rows and images; creates review-ready approval tasks; calls back with content plan, media, created post IDs, reviewers, and warnings."
+      }
+    },
+    {
+      "id": "webhook-blog",
+      "name": "Receive Blog Factory Job",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -520,
+        100
+      ],
+      "webhookId": "socialnest-hf-saas-blog-factory-job",
+      "parameters": {
+        "path": "hf-saas-blog-factory-job",
+        "httpMethod": "POST",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "normalize-content-plan",
+      "name": "Normalize Content Plan Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -300,
+        100
+      ],
+      "parameters": {
+        "jsCode": "const body = $json.body || $json;\nconst payload = body.payload || {};\nconst days = Math.max(1, Math.min(30, Number(payload.days || 7)));\nreturn [{ json: {\n  jobId: body.jobId || `blog_factory_${Date.now()}`,\n  userId: body.userId || '',\n  projectId: body.projectId || 'default',\n  callbackUrl: body.callbackUrl,\n  siteApiToken: body.siteApiToken || '',\n  n8nSecret: body.n8nSecret || '',\n  expectedSecret: $env.N8N_WEBHOOK_SECRET || '',\n  internalEndpoints: body.internalEndpoints || {},\n  payload: {\n    topic: payload.topic || 'Social Nest content plan',\n    days,\n    startDate: payload.startDate || new Date().toISOString().slice(0, 10),\n    rubric: payload.rubric || 'Blog',\n    tone: payload.tone || 'clear and confident',\n    postStyle: payload.postStyle || 'practical expert post',\n    generateImages: payload.generateImages !== false,\n    imageStyle: payload.imageStyle || 'modern_saas',\n    reviewers: payload.reviewers || []\n  }\n}}];"
+      }
+    },
+    {
+      "id": "validate-secret",
+      "name": "Validate Secret",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -80,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "or",
+          "conditions": [
+            {
+              "leftValue": "={{ !$json.expectedSecret }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "leftValue": "={{ $json.n8nSecret === $json.expectedSecret }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "auth-error",
+      "name": "Return Auth Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        140,
+        260
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok:false, code:'invalid_n8n_secret', stage:'validate_secret', status:'failed' }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "generate-plan",
+      "name": "Generate Content Plan",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        160,
+        80
+      ],
+      "parameters": {
+        "url": "={{ $json.internalEndpoints.contentFactory }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jobId:$json.jobId, userId:$json.userId, projectId:$json.projectId, payload:$json.payload }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $json.siteApiToken ? 'Bearer ' + $json.siteApiToken : '' }}"
+            },
+            {
+              "name": "x-n8n-secret",
+              "value": "={{ $json.n8nSecret }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 180000
+        }
+      }
+    },
+    {
+      "id": "generate-illustrations",
+      "name": "Generate Illustrations",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        400,
+        80
+      ],
+      "parameters": {
+        "url": "={{ $('Normalize Content Plan Request').first().json.internalEndpoints.illustrations }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jobId:$('Normalize Content Plan Request').first().json.jobId, userId:$('Normalize Content Plan Request').first().json.userId, projectId:$('Normalize Content Plan Request').first().json.projectId, payload:$('Normalize Content Plan Request').first().json.payload, contentPlan:$json.contentPlan, generateImages:$('Normalize Content Plan Request').first().json.payload.generateImages }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Normalize Content Plan Request').first().json.siteApiToken ? 'Bearer ' + $('Normalize Content Plan Request').first().json.siteApiToken : '' }}"
+            },
+            {
+              "name": "x-n8n-secret",
+              "value": "={{ $('Normalize Content Plan Request').first().json.n8nSecret }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 180000
+        }
+      }
+    },
+    {
+      "id": "create-approval-tasks",
+      "name": "Create Approval Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        640,
+        80
+      ],
+      "parameters": {
+        "url": "={{ $('Normalize Content Plan Request').first().json.internalEndpoints.contentApproval }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jobId:$('Normalize Content Plan Request').first().json.jobId, userId:$('Normalize Content Plan Request').first().json.userId, projectId:$('Normalize Content Plan Request').first().json.projectId, payload:$('Normalize Content Plan Request').first().json.payload, contentPlanWithMedia:$json, reviewers:$('Normalize Content Plan Request').first().json.payload.reviewers }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Normalize Content Plan Request').first().json.siteApiToken ? 'Bearer ' + $('Normalize Content Plan Request').first().json.siteApiToken : '' }}"
+            },
+            {
+              "name": "x-n8n-secret",
+              "value": "={{ $('Normalize Content Plan Request').first().json.n8nSecret }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        }
+      }
+    },
+    {
+      "id": "callback-blog",
+      "name": "Callback Blog Factory Result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        80
+      ],
+      "parameters": {
+        "url": "={{ $('Normalize Content Plan Request').first().json.callbackUrl }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jobId:$('Normalize Content Plan Request').first().json.jobId, status:'waiting_review', stage:'blog_factory_ready', progress:100, contentPlan:$('Generate Content Plan').first().json.contentPlan, contentPlanRows:$('Generate Content Plan').first().json.contentPlanRows || [], media:$('Generate Illustrations').first().json.media || [], createdPosts:$json.createdPosts || $json.tasks || [], reviewers:$json.reviewers || [], warnings:$('Generate Content Plan').first().json.warnings || [], result:{ contentPlan:$('Generate Content Plan').first().json.contentPlan, media:$('Generate Illustrations').first().json.media || [], createdPosts:$json.createdPosts || $json.tasks || [] } }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Normalize Content Plan Request').first().json.siteApiToken ? 'Bearer ' + $('Normalize Content Plan Request').first().json.siteApiToken : '' }}"
+            },
+            {
+              "name": "x-n8n-secret",
+              "value": "={{ $('Normalize Content Plan Request').first().json.n8nSecret }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "return-final",
+      "name": "Return Final Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        80
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok:true, jobId:$('Normalize Content Plan Request').first().json.jobId, status:'waiting_review', stage:'blog_factory_ready', result:$('Create Approval Tasks').first().json }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "blog-return-accepted-202",
+      "name": "Return Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        1000,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok:true, jobId:$('Normalize Content Plan Request').first().json.jobId, status:'accepted', stage:'accepted_by_n8n', callback:true }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "typeVersion": 1.1
+    }
+  ],
+  "connections": {
+    "Receive Blog Factory Job": {
+      "main": [
+        [
+          {
+            "node": "Normalize Content Plan Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Content Plan Request": {
+      "main": [
+        [
+          {
+            "node": "Validate Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Secret": {
+      "main": [
+        [
+          {
+            "node": "Return Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Auth Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Content Plan": {
+      "main": [
+        [
+          {
+            "node": "Generate Illustrations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Illustrations": {
+      "main": [
+        [
+          {
+            "node": "Create Approval Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Approval Tasks": {
+      "main": [
+        [
+          {
+            "node": "Callback Blog Factory Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Callback Blog Factory Result": {
+      "main": [
+        [
+          {
+            "node": "Return Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Return Accepted": {
+      "main": [
+        [
+          {
+            "node": "Generate Content Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}

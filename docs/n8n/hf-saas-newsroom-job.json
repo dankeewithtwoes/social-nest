@@ -1,0 +1,408 @@
+{
+  "name": "Social Nest Newsroom RSS Drafting",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true
+  },
+  "nodes": [
+    {
+      "id": "note-overview",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -700,
+        -260
+      ],
+      "parameters": {
+        "width": 940,
+        "height": 280,
+        "content": "## Social Nest Newsroom RSS Drafting\n\nProduction RSS/newsroom pipeline. It accepts RSS URLs or project RSS sources, validates Social Nest internal auth, normalizes and deduplicates sources, scores items for editorial priority, creates review-ready drafts through Social Nest backend endpoints, notifies the editor, and returns structured JSON."
+      }
+    },
+    {
+      "id": "webhook-newsroom",
+      "name": "Receive Newsroom Job",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -520,
+        100
+      ],
+      "webhookId": "socialnest-hf-saas-newsroom-job",
+      "parameters": {
+        "path": "hf-saas-newsroom-job",
+        "httpMethod": "POST",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "normalize-sources",
+      "name": "Normalize Sources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -300,
+        100
+      ],
+      "parameters": {
+        "jsCode": "const body = $json.body || $json;\nconst payload = body.payload || {};\nconst rawSources = payload.sources || payload.rss || payload.urls || [];\nconst sources = Array.isArray(rawSources) ? rawSources : String(rawSources).split(/\\n|,/).map(s => s.trim()).filter(Boolean);\nreturn [{ json: {\n  jobId: body.jobId || `newsroom_${Date.now()}`,\n  userId: body.userId || '',\n  projectId: body.projectId || 'default',\n  callbackUrl: body.callbackUrl,\n  siteApiToken: body.siteApiToken || '',\n  n8nSecret: body.n8nSecret || '',\n  expectedSecret: $env.N8N_WEBHOOK_SECRET || '',\n  internalEndpoints: body.internalEndpoints || {},\n  issueTitle: payload.issueTitle || payload.title || 'Newsroom issue',\n  section: payload.section || 'News',\n  limit: Math.max(1, Math.min(50, Number(payload.limit || 10))),\n  sources,\n  payload\n}}];"
+      }
+    },
+    {
+      "id": "validate-secret",
+      "name": "Validate Secret",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -80,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "or",
+          "conditions": [
+            {
+              "leftValue": "={{ !$json.expectedSecret }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "leftValue": "={{ $json.n8nSecret === $json.expectedSecret }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "auth-error",
+      "name": "Return Auth Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        140,
+        260
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok:false, code:'invalid_n8n_secret', stage:'validate_secret', status:'failed' }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "collect-news",
+      "name": "Collect News Sources",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        160,
+        80
+      ],
+      "parameters": {
+        "url": "={{ $json.internalEndpoints.newsCollect }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jobId:$json.jobId, sources:$json.sources, limit:$json.limit, section:$json.section, projectId:$json.projectId }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $json.siteApiToken ? 'Bearer ' + $json.siteApiToken : '' }}"
+            },
+            {
+              "name": "x-n8n-secret",
+              "value": "={{ $json.n8nSecret }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 90000
+        }
+      }
+    },
+    {
+      "id": "score-dedupe",
+      "name": "Score And Dedupe Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const root = $('Normalize Sources').first().json;\nconst incoming = $json.items || [];\nconst seen = new Set();\nconst items = incoming.filter(item => {\n  const key = String(item.url || item.title || '').toLowerCase();\n  if (!key || seen.has(key)) return false;\n  seen.add(key);\n  return true;\n}).map((item, index) => ({\n  ...item,\n  importance: Math.max(1, 100 - index * 7),\n  draft_text: `${item.title || 'News'}\\n\\n${item.summary || 'Fresh source collected for editor review.'}`,\n  section: root.section,\n  status: 'waiting_review'\n}));\nreturn [{ json: { ...root, items, count: items.length, editor_brief: `${items.length} items prepared for ${root.issueTitle}` } }];"
+      }
+    },
+    {
+      "id": "create-drafts",
+      "name": "Create News Drafts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        640,
+        80
+      ],
+      "parameters": {
+        "url": "={{ $json.internalEndpoints.editorialDrafts }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jobId:$json.jobId, userId:$json.userId, projectId:$json.projectId, issue:{ title:$json.issueTitle, section:$json.section, items:$json.items, editor_brief:$json.editor_brief } }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $json.siteApiToken ? 'Bearer ' + $json.siteApiToken : '' }}"
+            },
+            {
+              "name": "x-n8n-secret",
+              "value": "={{ $json.n8nSecret }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 90000
+        }
+      }
+    },
+    {
+      "id": "notify-editor",
+      "name": "Notify Editor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        80
+      ],
+      "continueOnFail": true,
+      "parameters": {
+        "url": "={{ $('Normalize Sources').first().json.internalEndpoints.editorNotification }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jobId:$('Normalize Sources').first().json.jobId, title:$('Normalize Sources').first().json.issueTitle }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Normalize Sources').first().json.siteApiToken ? 'Bearer ' + $('Normalize Sources').first().json.siteApiToken : '' }}"
+            },
+            {
+              "name": "x-n8n-secret",
+              "value": "={{ $('Normalize Sources').first().json.n8nSecret }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "callback-newsroom",
+      "name": "Callback Newsroom Result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1120,
+        80
+      ],
+      "parameters": {
+        "url": "={{ $('Normalize Sources').first().json.callbackUrl }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ jobId:$('Normalize Sources').first().json.jobId, status:'waiting_review', stage:'newsroom_drafts_ready', progress:100, result:$('Create News Drafts').first().json, rssItems:$('Score And Dedupe Items').first().json.items || [], createdPosts:$('Create News Drafts').first().json.drafts || [], warnings:[] }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Normalize Sources').first().json.siteApiToken ? 'Bearer ' + $('Normalize Sources').first().json.siteApiToken : '' }}"
+            },
+            {
+              "name": "x-n8n-secret",
+              "value": "={{ $('Normalize Sources').first().json.n8nSecret }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "return-final",
+      "name": "Return Final Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1360,
+        80
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok:true, jobId:$('Normalize Sources').first().json.jobId, status:'waiting_review', stage:'newsroom_drafts_ready', result:$('Create News Drafts').first().json }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "news-return-accepted-202",
+      "name": "Return Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        1000,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok:true, jobId:$('Normalize Sources').first().json.jobId, status:'accepted', stage:'accepted_by_n8n', callback:true }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "typeVersion": 1.1
+    }
+  ],
+  "connections": {
+    "Receive Newsroom Job": {
+      "main": [
+        [
+          {
+            "node": "Normalize Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Sources": {
+      "main": [
+        [
+          {
+            "node": "Validate Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Secret": {
+      "main": [
+        [
+          {
+            "node": "Return Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Auth Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect News Sources": {
+      "main": [
+        [
+          {
+            "node": "Score And Dedupe Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score And Dedupe Items": {
+      "main": [
+        [
+          {
+            "node": "Create News Drafts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create News Drafts": {
+      "main": [
+        [
+          {
+            "node": "Notify Editor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Editor": {
+      "main": [
+        [
+          {
+            "node": "Callback Newsroom Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Callback Newsroom Result": {
+      "main": [
+        [
+          {
+            "node": "Return Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Return Accepted": {
+      "main": [
+        [
+          {
+            "node": "Collect News Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}

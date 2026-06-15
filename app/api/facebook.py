@@ -1,7 +1,8 @@
 """Facebook Graph API — OAuth, pages, publishing posts & stories."""
 from __future__ import annotations
 
-from typing import Optional
+import contextlib
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -18,7 +19,7 @@ router = APIRouter(prefix="/facebook", tags=["Facebook"])
 
 
 @router.get("/auth")
-async def fb_auth():
+async def fb_auth() -> Any:
     """Return Facebook OAuth dialog URL."""
     if not FACEBOOK_APP_ID:
         raise HTTPException(400, "FACEBOOK_APP_ID не указан в .env")
@@ -30,7 +31,7 @@ class FbCodeRequest(BaseModel):
 
 
 @router.post("/exchange-code")
-async def fb_exchange_code(req: FbCodeRequest):
+async def fb_exchange_code(req: FbCodeRequest) -> Any:
     """Exchange authorization code for access token, then get long-lived token."""
     if not FACEBOOK_APP_ID or not FACEBOOK_APP_SECRET:
         raise HTTPException(400, "FACEBOOK_APP_ID и FACEBOOK_APP_SECRET должны быть указаны в .env")
@@ -68,6 +69,7 @@ async def fb_exchange_code(req: FbCodeRequest):
     pages = await facebook_service.get_pages(user_token)
 
     store.set_fb_credentials(user_token, username, avatar, pages)
+    await store.save_async()
     return {
         "ok": True,
         "username": username,
@@ -83,7 +85,7 @@ class FbSetTokenRequest(BaseModel):
 
 
 @router.post("/set-token")
-async def fb_set_token(req: FbSetTokenRequest):
+async def fb_set_token(req: FbSetTokenRequest) -> Any:
     """Manually set a Facebook user access token (for debugging / long-lived tokens)."""
     token = req.token.strip()
     if not token:
@@ -101,6 +103,7 @@ async def fb_set_token(req: FbSetTokenRequest):
 
     pages = await facebook_service.get_pages(token)
     store.set_fb_credentials(token, username, avatar, pages)
+    await store.save_async()
     return {
         "ok": True,
         "username": username,
@@ -115,7 +118,7 @@ async def fb_set_token(req: FbSetTokenRequest):
 
 
 @router.get("/status")
-async def fb_status():
+async def fb_status() -> Any:
     """Check Facebook connection status."""
     acc = store.get_account(Platform.FACEBOOK)
     token = store.fb_user_token
@@ -128,18 +131,17 @@ async def fb_status():
         "pages": store.fb_pages,
     }
     if token:
-        try:
+        with contextlib.suppress(Exception):
             info = await facebook_service.get_user_info(token)
             result["token_valid"] = "error" not in info
-        except Exception:
-            pass
     return result
 
 
 @router.post("/disconnect")
-async def fb_disconnect():
+async def fb_disconnect() -> Any:
     """Disconnect Facebook account and clear stored data."""
     store.clear_fb_credentials()
+    await store.save_async()
     return {"ok": True, "message": "Facebook отключён"}
 
 
@@ -147,7 +149,7 @@ async def fb_disconnect():
 
 
 @router.get("/pages")
-async def fb_list_pages():
+async def fb_list_pages() -> Any:
     """Return list of Facebook pages the user manages."""
     if not store.fb_user_token:
         raise HTTPException(401, "Facebook аккаунт не подключён")
@@ -163,7 +165,7 @@ async def fb_list_pages():
             }
             for p in pages
         ]
-        store.save()
+        await store.save_async()
     return [
         {"id": p["id"], "name": p["name"], "fan_count": p.get("fan_count", 0)}
         for p in store.fb_pages
@@ -177,11 +179,11 @@ class FbPublishRequest(BaseModel):
     post_id: str
     page_id: str
     post_type: FBPostType = FBPostType.PAGE_POST
-    photo_url: Optional[str] = None
+    photo_url: str | None = None
 
 
 @router.post("/publish")
-async def fb_publish(req: FbPublishRequest):
+async def fb_publish(req: FbPublishRequest) -> Any:
     """Publish a post or story to a Facebook page."""
     if not store.fb_user_token:
         raise HTTPException(401, "Facebook не подключён")
@@ -226,6 +228,6 @@ async def fb_publish(req: FbPublishRequest):
     post.fb_page_id = req.page_id
     if req.photo_url:
         post.fb_photo_url = req.photo_url
-    store.save()
+    await store.save_async()
 
     return {"ok": True, "fb_response": result}

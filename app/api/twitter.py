@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -19,7 +20,7 @@ router = APIRouter(prefix="/twitter", tags=["Twitter / X"])
 # ── OAuth 2.0 PKCE ──────────────────────────────────────────
 
 @router.get("/auth")
-async def twitter_auth():
+async def twitter_auth() -> Any:
     """Return X OAuth 2.0 authorization URL with PKCE."""
     if not TWITTER_CLIENT_ID:
         raise HTTPException(400, "TWITTER_CLIENT_ID не указан в .env файле")
@@ -33,7 +34,7 @@ class XCodeExchangeRequest(BaseModel):
 
 
 @router.post("/exchange-code")
-async def exchange_code(req: XCodeExchangeRequest):
+async def exchange_code(req: XCodeExchangeRequest) -> Any:
     """Exchange X authorization code for access token (PKCE flow)."""
     code_verifier = twitter_service.get_code_verifier(req.state)
     if not code_verifier:
@@ -62,7 +63,7 @@ async def exchange_code(req: XCodeExchangeRequest):
         if "error" not in user_info:
             username = f"@{user_info.get('username', '')}"
             avatar = user_info.get("profile_image_url")
-    except Exception:
+    except Exception:  # noqa: S110
         pass
 
     store.set_twitter_credentials(access_token, refresh_tok, username, avatar)
@@ -74,7 +75,7 @@ class XTokenRequest(BaseModel):
 
 
 @router.post("/set-token")
-async def set_token(req: XTokenRequest):
+async def set_token(req: XTokenRequest) -> Any:
     """Save a manually provided X Bearer token."""
     token = req.token.strip()
     if not token:
@@ -94,7 +95,7 @@ async def set_token(req: XTokenRequest):
 # ── Status & Disconnect ─────────────────────────────────────
 
 @router.get("/status")
-async def twitter_status():
+async def twitter_status() -> Any:
     """Check X connection status and token validity."""
     acc = store.get_account(Platform.TWITTER)
     token = store.twitter_access_token
@@ -109,26 +110,26 @@ async def twitter_status():
         try:
             info = await twitter_service.get_me(token)
             result["token_valid"] = "error" not in info and bool(info.get("id"))
-        except Exception:
+        except Exception:  # noqa: S110
             pass
     return result
 
 
 @router.post("/disconnect")
-async def twitter_disconnect():
+async def twitter_disconnect() -> Any:
     """Disconnect X account and revoke tokens."""
     token = store.twitter_access_token
     if token:
         try:
             await twitter_service.revoke_token(token)
-        except Exception:
+        except Exception:  # noqa: S110
             pass
     store.clear_twitter_credentials()
     return {"ok": True, "message": "X (Twitter) отключён"}
 
 
 @router.post("/refresh")
-async def twitter_refresh():
+async def twitter_refresh() -> Any:
     """Refresh X access token using refresh token."""
     refresh_tok = store.twitter_refresh_token
     if not refresh_tok:
@@ -140,7 +141,7 @@ async def twitter_refresh():
 
     store.twitter_access_token = token_data["access_token"]
     store.twitter_refresh_token = token_data.get("refresh_token", refresh_tok)
-    store.save()
+    await store.save_async()
     return {"ok": True, "message": "Токен обновлён"}
 
 
@@ -151,7 +152,7 @@ class XPublishRequest(BaseModel):
 
 
 @router.post("/publish")
-async def twitter_publish(req: XPublishRequest):
+async def twitter_publish(req: XPublishRequest) -> Any:
     """Publish a post as a tweet on X."""
     token = store.twitter_access_token
     if not token:
@@ -173,7 +174,7 @@ async def twitter_publish(req: XPublishRequest):
             if "access_token" in refreshed:
                 store.twitter_access_token = refreshed["access_token"]
                 store.twitter_refresh_token = refreshed.get("refresh_token", store.twitter_refresh_token)
-                store.save()
+                await store.save_async()
                 result = await twitter_service.post_tweet(refreshed["access_token"], text)
 
     if "error" in result:
